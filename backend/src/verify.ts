@@ -1099,6 +1099,15 @@ try {
   assert.equal(prodDefaults.apiBaseUrl, 'https://erp.aiatlasindia.com');
   assert.equal(isOriginAllowed('https://erp.aiatlasindia.com', prodDefaults.allowedOrigins), true);
   assert.equal(isOriginAllowed('https://erp-aiatlasindia.vercel.app', prodDefaults.allowedOrigins), true);
+  assert.equal(
+    isOriginAllowed('https://erp-aiatlasindia-3fncw0qf0-rajuvikramsingh789-7052.vercel.app', prodDefaults.allowedOrigins),
+    true
+  );
+  assert.equal(
+    isOriginAllowed('https://erp-aiatlasindia-next123-rajuvikramsingh789-7052.vercel.app', prodDefaults.allowedOrigins),
+    true
+  );
+  assert.equal(isOriginAllowed('https://evil-app-rajuvikramsingh789-7052.vercel.app', prodDefaults.allowedOrigins), false);
   assert.equal(isOriginAllowed('http://localhost:5173', prodDefaults.allowedOrigins), false);
 
   const prodCtx = {

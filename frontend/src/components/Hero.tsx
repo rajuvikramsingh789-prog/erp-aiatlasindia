@@ -38,6 +38,7 @@ export const Hero: React.FC<HeroProps> = ({
   onOpenAuditTrail,
   onOpenAuditModal,
 }) => {
+  const isBackendOnline = Boolean(backendHealth);
   const isDbConnected = Boolean(backendHealth && backendHealth.databaseConnected !== false && backendHealth.counts);
   const counts = backendHealth?.counts;
   const isDatabaseEmpty =
@@ -165,13 +166,31 @@ export const Hero: React.FC<HeroProps> = ({
                         ? `GSTIN: ${backendHealth.company.gstin}`
                         : isDbConnected
                         ? 'Database connected — onboard a company to begin'
+                        : isBackendOnline
+                        ? 'Backend online — SQLite database disconnected'
                         : 'Backend / database offline'}
                     </p>
                   </div>
                 </div>
                 <StatusBadge
-                  variant={healthLoading ? 'neutral' : isDbConnected ? 'success' : 'warning'}
-                  label={healthLoading ? 'Checking...' : isDbConnected ? 'API Online' : 'API Offline'}
+                  variant={
+                    healthLoading
+                      ? 'neutral'
+                      : isDbConnected
+                      ? 'success'
+                      : isBackendOnline
+                      ? 'danger'
+                      : 'warning'
+                  }
+                  label={
+                    healthLoading
+                      ? 'Checking...'
+                      : isDbConnected
+                      ? 'API Online'
+                      : isBackendOnline
+                      ? 'DB Disconnected'
+                      : 'API Offline'
+                  }
                 />
               </div>
 
@@ -186,8 +205,8 @@ export const Hero: React.FC<HeroProps> = ({
                   <span className="text-charcoal-muted">Tally Bridge Target:</span>
                   <span className="font-bold text-charcoal-deep">
                     {backendHealth?.tallyEndpoint
-                      ? `${backendHealth.tallyEndpoint} (Local Windows Bridge)`
-                      : '127.0.0.1:9000 (Local Windows Bridge)'}
+                      ? `${backendHealth.tallyEndpoint} (Local Windows Bridge • On-Premise)`
+                      : '127.0.0.1:9000 (Local Windows Bridge • On-Premise)'}
                   </span>
                 </div>
               </div>
@@ -196,10 +215,16 @@ export const Hero: React.FC<HeroProps> = ({
                 <KpiSkeleton count={4} />
               ) : !isDbConnected ? (
                 <ErrorAlert
-                  title="Backend / Database Disconnected"
+                  title={
+                    isBackendOnline
+                      ? 'Backend Online — Database Disconnected'
+                      : 'Backend Unavailable'
+                  }
                   message={
                     healthError ||
-                    'Could not reach the Node.js ERP backend API or verify SQLite database connectivity.'
+                    (isBackendOnline
+                      ? 'The Node.js API responded, but the SQLite database query failed.'
+                      : 'Could not reach the Node.js ERP backend API server.')
                   }
                   onRetry={onRetryHealth ? () => void onRetryHealth() : undefined}
                 />

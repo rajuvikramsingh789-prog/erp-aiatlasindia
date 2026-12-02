@@ -19,17 +19,19 @@ export class ApiClientError extends Error {
   readonly kind: ApiErrorKind;
   readonly status?: number;
   readonly retryAfterSeconds?: number;
+  readonly payload?: unknown;
 
   constructor(
     message: string,
     kind: ApiErrorKind,
-    options?: { status?: number; retryAfterSeconds?: number }
+    options?: { status?: number; retryAfterSeconds?: number; payload?: unknown }
   ) {
     super(message);
     this.name = 'ApiClientError';
     this.kind = kind;
     this.status = options?.status;
     this.retryAfterSeconds = options?.retryAfterSeconds;
+    this.payload = options?.payload;
   }
 }
 
@@ -104,7 +106,7 @@ function classifyHttpError(
     return new ApiClientError(
       serverMessage || 'Backend database is unavailable. Verify SQLite connectivity on the backend server.',
       'database',
-      { status }
+      { status, payload }
     );
   }
   if (status === 502 && (serverCode === 'AI_ENGINE_ERROR' || serverCode === 'AI_PROVIDER_ERROR')) {

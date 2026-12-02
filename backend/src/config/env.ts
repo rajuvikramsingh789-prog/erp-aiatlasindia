@@ -37,10 +37,14 @@ loadEnvFileIfExists('/etc/erp-aiatlasindia/backend.env');
 loadEnvFileIfExists(path.join(BACKEND_ROOT, '.env'));
 loadEnvFileIfExists(path.join(MONOREPO_ROOT, '.env'));
 
+const VERCEL_PRODUCTION_ORIGIN = 'https://erp-aiatlasindia.vercel.app';
+const VERCEL_PREVIEW_ORIGIN_REGEX = /^https:\/\/erp-aiatlasindia-[a-z0-9-]+-rajuvikramsingh789-7052\.vercel\.app$/i;
+
 const PRODUCTION_ALLOWED_ORIGINS = [
   'https://erp.aiatlasindia.com',
   'https://www.erp.aiatlasindia.com',
-  'https://erp-aiatlasindia.vercel.app',
+  VERCEL_PRODUCTION_ORIGIN,
+  'https://erp-aiatlasindia-3fncw0qf0-rajuvikramsingh789-7052.vercel.app',
 ];
 
 const DEV_ALLOWED_ORIGINS = [
@@ -191,11 +195,18 @@ export function isBridgeAuthorized(
 
 /**
  * Checks if a request Origin header is permitted by the strict CORS allowlist.
+ * Also allows this project's scoped Vercel preview URLs when Vercel production origin is enabled.
  */
 export function isOriginAllowed(origin: string | undefined, allowedOrigins: string[]): boolean {
   if (!origin) return true;
   const normalized = origin.trim().replace(/\/+$/, '');
-  return allowedOrigins.includes(normalized);
+  if (allowedOrigins.includes(normalized)) {
+    return true;
+  }
+  if (allowedOrigins.includes(VERCEL_PRODUCTION_ORIGIN) && VERCEL_PREVIEW_ORIGIN_REGEX.test(normalized)) {
+    return true;
+  }
+  return false;
 }
 
 /**

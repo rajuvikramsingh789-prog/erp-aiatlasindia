@@ -12,7 +12,7 @@ import type {
   VoucherDraftProposal,
   VoucherType,
 } from '../types/erp';
-import { fetchJson } from './client';
+import { ApiClientError, fetchJson } from './client';
 
 export async function fetchBackendHealthDiagnostic(): Promise<{
   health: BackendHealth | null;
@@ -22,6 +22,18 @@ export async function fetchBackendHealthDiagnostic(): Promise<{
     const health = await fetchJson<BackendHealth>('/api/health', undefined, 4000);
     return { health, error: null };
   } catch (err) {
+    if (
+      err instanceof ApiClientError &&
+      err.payload &&
+      typeof err.payload === 'object' &&
+      'databaseConnected' in err.payload
+    ) {
+      const degradedHealth = err.payload as BackendHealth;
+      return {
+        health: degradedHealth,
+        error: degradedHealth.error || err.message,
+      };
+    }
     return {
       health: null,
       error: err instanceof Error ? err.message : 'Unable to reach ERP backend health endpoint.',

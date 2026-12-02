@@ -114,7 +114,8 @@ export const App: React.FC = () => {
         onOpenAuthModal={() => setIsAuthModalOpen(true)}
         authUser={authStatus?.user ?? null}
         authRequired={authStatus?.authEnabled ?? false}
-        backendConnected={Boolean(backendHealth && backendHealth.databaseConnected !== false)}
+        backendConnected={Boolean(backendHealth)}
+        databaseConnected={Boolean(backendHealth && backendHealth.databaseConnected !== false)}
       />
 
       <main className="flex-1">

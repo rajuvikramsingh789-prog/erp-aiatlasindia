@@ -22,6 +22,7 @@ interface NavbarProps {
   authUser?: AuthUser | null;
   authRequired?: boolean;
   backendConnected?: boolean;
+  databaseConnected?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -33,6 +34,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   authUser = null,
   authRequired = false,
   backendConnected = false,
+  databaseConnected = backendConnected,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -81,7 +83,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">
-                {backendConnected ? 'API + SQLite WAL Active' : 'Backend Offline'}
+                {backendConnected && databaseConnected
+                  ? 'API + SQLite WAL Active'
+                  : backendConnected
+                  ? 'API Online • DB Disconnected'
+                  : 'Backend Offline'}
               </span>
             </span>
             <span className="text-slate-400 hidden sm:inline">|</span>
