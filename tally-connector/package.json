@@ -1,0 +1,14 @@
+{
+  "name": "@erp-aiatlasindia/tally-connector",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit",
+    "dev": "node src/index.ts",
+    "test": "node src/verify.ts"
+  }
+}

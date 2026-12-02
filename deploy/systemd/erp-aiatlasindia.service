@@ -1,0 +1,35 @@
+# Systemd Service Unit for AI Atlas ERP Backend (erp.aiatlasindia.com)
+# Install path: /etc/systemd/system/erp-aiatlasindia.service
+
+[Unit]
+Description=AI Atlas India ERP Backend API (erp.aiatlasindia.com)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=erp
+Group=erp
+WorkingDirectory=/opt/erp-aiatlasindia/backend
+Environment=NODE_ENV=production
+Environment=TRUST_PROXY=true
+EnvironmentFile=/etc/erp-aiatlasindia/backend.env
+ExecStart=/usr/bin/node /opt/erp-aiatlasindia/backend/src/index.ts
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=erp-aiatlasindia
+
+# Systemd Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/erp-aiatlasindia /var/log/erp-aiatlasindia
+
+[Install]
+WantedBy=multi-user.target

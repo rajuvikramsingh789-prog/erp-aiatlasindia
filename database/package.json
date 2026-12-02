@@ -1,0 +1,16 @@
+{
+  "name": "@erp-aiatlasindia/database",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ingest": "./src/ingest.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit",
+    "migrate": "node src/migrate.ts",
+    "ingest": "node src/ingest.ts",
+    "test": "node src/verify.ts"
+  }
+}

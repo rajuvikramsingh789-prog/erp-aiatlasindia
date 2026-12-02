@@ -1,0 +1,30 @@
+# Normalize line endings across OS environments
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Exclude build, dependency, runtime, and OS-specific artifacts from git archive / export workflows
+node_modules export-ignore
+*/node_modules export-ignore
+dist export-ignore
+*/dist export-ignore
+dist-ssr export-ignore
+*/dist-ssr export-ignore
+database/data export-ignore
+.env export-ignore
+.env.* export-ignore
+!.env.example
+*.db export-ignore
+*.db-shm export-ignore
+*.db-wal export-ignore
+*.sqlite export-ignore
+*.sqlite3 export-ignore
+*.exe export-ignore
+*.dll export-ignore
+*.so export-ignore
+*.dylib export-ignore
+*.node export-ignore
+*.log export-ignore
+.DS_Store export-ignore
+Thumbs.db export-ignore
