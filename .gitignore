@@ -48,7 +48,12 @@ database/data/
 Thumbs.db
 Desktop.ini
 
-# Archive artifacts
+# Archive artifacts & sensitive import workbooks
+imports/
+*.xlsx
+*.xls
+*.xlsm
+*.xlsb
 *.zip
 *.tar
 *.tar.gz

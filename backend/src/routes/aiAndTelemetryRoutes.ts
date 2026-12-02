@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
   getActiveCompany,
   recordAiAuditLog,
@@ -5,6 +6,7 @@ import {
   type VoucherType,
 } from '../../../database/src/index.ts';
 import { readJsonBody, sendJson, type RouteContext } from '../http/context.ts';
+import { logger } from '../security/logger.ts';
 import { assertFiniteNumber } from '../security/validation.ts';
 import {
   computeInventoryPredictions,
@@ -21,65 +23,103 @@ import {
 export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boolean> {
   const { req, res, url, method, pathname, db, config, tallyClient, usersExist, authEnforced, authUser } = ctx;
 
-  // Health & System Telemetry
+  // Health & System Telemetry (verifies live SQLite connectivity & query execution)
   if (method === 'GET' && pathname === '/api/health') {
-    const skuCount = (db.prepare('SELECT COUNT(*) as cnt FROM inventory_items').get() as { cnt: number }).cnt;
-    const debtorCount = (
-      db.prepare("SELECT COUNT(*) as cnt FROM ledgers WHERE ledger_group = 'Sundry Debtors'").get() as { cnt: number }
-    ).cnt;
-    const invoiceCount = (
-      db.prepare("SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_type IN ('Purchase', 'Sales')").get() as {
-        cnt: number;
+    const databaseFile =
+      config.databasePath === ':memory:' ? ':memory:' : path.basename(config.databasePath || 'erp_atlas.db');
+    try {
+      const pingRow = db.prepare('SELECT 1 as ok').get() as { ok?: number } | undefined;
+      if (pingRow?.ok !== 1) {
+        throw new Error('SQLite connectivity probe did not return 1');
       }
-    ).cnt;
-    const gstrCount = (
-      db.prepare("SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_type = 'Purchase'").get() as { cnt: number }
-    ).cnt;
-    const godownCount = (db.prepare('SELECT COUNT(*) as cnt FROM godowns').get() as { cnt: number }).cnt;
-    const movementCount = (db.prepare('SELECT COUNT(*) as cnt FROM stock_movements').get() as { cnt: number }).cnt;
-    const auditCount = (db.prepare('SELECT COUNT(*) as cnt FROM audit_bookings').get() as { cnt: number }).cnt;
-    const roiCount = (db.prepare('SELECT COUNT(*) as cnt FROM roi_assessments').get() as { cnt: number }).cnt;
-    const company = getActiveCompany(db);
+      const skuCount = (db.prepare('SELECT COUNT(*) as cnt FROM inventory_items').get() as { cnt: number }).cnt;
+      const debtorCount = (
+        db.prepare("SELECT COUNT(*) as cnt FROM ledgers WHERE ledger_group = 'Sundry Debtors'").get() as { cnt: number }
+      ).cnt;
+      const invoiceCount = (
+        db.prepare("SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_type IN ('Purchase', 'Sales')").get() as {
+          cnt: number;
+        }
+      ).cnt;
+      const gstrCount = (
+        db.prepare("SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_type = 'Purchase'").get() as { cnt: number }
+      ).cnt;
+      const godownCount = (db.prepare('SELECT COUNT(*) as cnt FROM godowns').get() as { cnt: number }).cnt;
+      const movementCount = (db.prepare('SELECT COUNT(*) as cnt FROM stock_movements').get() as { cnt: number }).cnt;
+      const auditCount = (db.prepare('SELECT COUNT(*) as cnt FROM audit_bookings').get() as { cnt: number }).cnt;
+      const roiCount = (db.prepare('SELECT COUNT(*) as cnt FROM roi_assessments').get() as { cnt: number }).cnt;
+      const company = getActiveCompany(db);
 
-    sendJson(
-      req,
-      res,
-      200,
-      {
-        status: 'ok',
-        service: 'erp.aiatlasindia.com API',
-        environment: config.nodeEnv,
-        publicDomain: config.publicDomain,
-        database: 'SQLite WAL (Migrated)',
-        tallyEndpoint: tallyClient.endpoint,
-        authRequired: authEnforced,
-        hasUsers: usersExist,
-        company: company
-          ? {
-              id: company.id,
-              companyCode: company.company_code,
-              companyName: company.name,
-              gstin: company.gstin,
-              stateName: company.state_name,
-              tallyVersion: company.tally_version,
-              allowNegativeStock: company.allow_negative_stock === 1,
-              lastSyncedAt: company.updated_at,
-            }
-          : null,
-        counts: {
-          skuCount,
-          debtorCount,
-          invoiceCount,
-          gstrCount,
-          godownCount,
-          movementCount,
-          auditCount,
-          roiCount,
+      sendJson(
+        req,
+        res,
+        200,
+        {
+          status: 'ok',
+          service: 'erp.aiatlasindia.com API',
+          environment: config.nodeEnv,
+          publicDomain: config.publicDomain,
+          database: 'SQLite WAL (Connected)',
+          databaseConnected: true,
+          databaseFile,
+          copilotReady: true,
+          tallyEndpoint: tallyClient.endpoint,
+          authRequired: authEnforced,
+          hasUsers: usersExist,
+          company: company
+            ? {
+                id: company.id,
+                companyCode: company.company_code,
+                companyName: company.name,
+                gstin: company.gstin,
+                stateName: company.state_name,
+                tallyVersion: company.tally_version,
+                allowNegativeStock: company.allow_negative_stock === 1,
+                lastSyncedAt: company.updated_at,
+              }
+            : null,
+          counts: {
+            skuCount,
+            debtorCount,
+            invoiceCount,
+            gstrCount,
+            godownCount,
+            movementCount,
+            auditCount,
+            roiCount,
+          },
+          timestamp: new Date().toISOString(),
         },
-        timestamp: new Date().toISOString(),
-      },
-      config
-    );
+        config
+      );
+    } catch (err) {
+      logger.error('health_check_database_failed', {
+        requestId: ctx.requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      sendJson(
+        req,
+        res,
+        503,
+        {
+          status: 'degraded',
+          service: 'erp.aiatlasindia.com API',
+          environment: config.nodeEnv,
+          publicDomain: config.publicDomain,
+          database: 'SQLite Connection Failed',
+          databaseConnected: false,
+          databaseFile,
+          copilotReady: false,
+          tallyEndpoint: tallyClient.endpoint,
+          error: 'Database connectivity check failed. Verify SQLite storage and migrations.',
+          code: 'DATABASE_ERROR',
+          company: null,
+          counts: null,
+          timestamp: new Date().toISOString(),
+        },
+        config
+      );
+    }
     return true;
   }
 
@@ -97,7 +137,43 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
       sendJson(req, res, 400, { error: 'Query text is required' }, config);
       return true;
     }
-    sendJson(req, res, 200, processCopilotQuery(db, queryText), config);
+    try {
+      sendJson(req, res, 200, processCopilotQuery(db, queryText), config);
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code || '';
+      const message = err instanceof Error ? err.message : String(err);
+      const isDbError = code.startsWith('ERR_SQLITE') || message.toLowerCase().includes('sqlite') || message.toLowerCase().includes('database');
+      logger.error('copilot_query_failed', {
+        requestId: ctx.requestId,
+        code: isDbError ? 'DATABASE_ERROR' : 'AI_ENGINE_ERROR',
+        error: message,
+      });
+      if (isDbError) {
+        sendJson(
+          req,
+          res,
+          503,
+          {
+            error: 'ERP database is temporarily unavailable while executing the Copilot query.',
+            code: 'DATABASE_ERROR',
+            requestId: ctx.requestId,
+          },
+          config
+        );
+      } else {
+        sendJson(
+          req,
+          res,
+          502,
+          {
+            error: 'Copilot query engine failed to process this request.',
+            code: 'AI_ENGINE_ERROR',
+            requestId: ctx.requestId,
+          },
+          config
+        );
+      }
+    }
     return true;
   }
 

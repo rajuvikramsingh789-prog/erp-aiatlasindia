@@ -211,13 +211,36 @@ export async function handleApiRequest(
       logger.warn('validation_error', { requestId, method, path: pathname, ip, error: err.message });
       return sendJson(req, res, 400, { error: err.message, requestId }, config);
     }
+    const errCode = (err as { code?: string } | null)?.code || '';
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const isDbError =
+      errCode.startsWith('ERR_SQLITE') ||
+      errMsg.toLowerCase().includes('sqlite') ||
+      errMsg.toLowerCase().includes('database');
     logger.error('api_unhandled_error', {
       requestId,
       method,
       path: pathname,
       ip,
-      error: err instanceof Error ? err.message : String(err),
+      code: isDbError ? 'DATABASE_ERROR' : 'INTERNAL_ERROR',
+      error: errMsg,
     });
+    if (isDbError) {
+      return sendJson(
+        req,
+        res,
+        503,
+        {
+          error: 'ERP database is temporarily unavailable.',
+          code: 'DATABASE_ERROR',
+          requestId,
+          ...(pathname === '/api/health'
+            ? { status: 'degraded', databaseConnected: false, copilotReady: false, counts: null }
+            : {}),
+        },
+        config
+      );
+    }
     return sendJson(req, res, 500, { error: 'Internal server error', requestId }, config);
   }
 }

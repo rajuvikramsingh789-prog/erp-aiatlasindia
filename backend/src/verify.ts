@@ -1098,7 +1098,84 @@ try {
   const prodDefaults = getBackendConfig();
   assert.equal(prodDefaults.apiBaseUrl, 'https://erp.aiatlasindia.com');
   assert.equal(isOriginAllowed('https://erp.aiatlasindia.com', prodDefaults.allowedOrigins), true);
+  assert.equal(isOriginAllowed('https://erp-aiatlasindia.vercel.app', prodDefaults.allowedOrigins), true);
   assert.equal(isOriginAllowed('http://localhost:5173', prodDefaults.allowedOrigins), false);
+
+  const prodCtx = {
+    ...secCtx,
+    config: prodDefaults,
+  };
+  const vercelPreflight = await invokeRoute(prodCtx, {
+    method: 'OPTIONS',
+    path: '/api/copilot/query',
+    headers: {
+      origin: 'https://erp-aiatlasindia.vercel.app',
+      'access-control-request-method': 'POST',
+      'access-control-request-headers': 'content-type,authorization',
+    },
+  });
+  assert.equal(vercelPreflight.status, 204);
+  assert.equal(vercelPreflight.headers['access-control-allow-origin'], 'https://erp-aiatlasindia.vercel.app');
+  assert.ok(vercelPreflight.headers['access-control-allow-methods']?.includes('POST'));
+  assert.ok(vercelPreflight.headers['access-control-allow-headers']?.includes('Authorization'));
+
+  const blockedPreflight = await invokeRoute(prodCtx, {
+    method: 'OPTIONS',
+    path: '/api/copilot/query',
+    headers: { origin: 'https://unauthorized-origin.example' },
+  });
+  assert.equal(blockedPreflight.status, 403);
+  assert.equal(blockedPreflight.headers['access-control-allow-origin'], undefined);
+
+  const openMem = openDatabase(':memory:');
+  const openMemCtx = {
+    ...ctx,
+    db: openMem.db,
+    rateLimiter: new RateLimiter(),
+  };
+  const vercelCopilotOk = await invokeRoute(openMemCtx, {
+    method: 'POST',
+    path: '/api/copilot/query',
+    headers: { origin: 'https://erp-aiatlasindia.vercel.app', 'content-type': 'application/json' },
+    body: { query: 'Show overdue receivables' },
+  });
+  assert.equal(vercelCopilotOk.status, 200);
+  assert.equal(vercelCopilotOk.headers['access-control-allow-origin'], 'https://erp-aiatlasindia.vercel.app');
+  assert.equal(vercelCopilotOk.json.grounded, true);
+
+  const openHealthOk = await invokeRoute(openMemCtx, {
+    method: 'GET',
+    path: '/api/health',
+    headers: { origin: 'http://localhost:3001' },
+  });
+  assert.equal(openHealthOk.status, 200);
+  assert.equal(openHealthOk.json.databaseConnected, true);
+  assert.equal(openHealthOk.json.copilotReady, true);
+  assert.ok(typeof openHealthOk.json.databaseFile === 'string' && openHealthOk.json.databaseFile.length > 0);
+
+  openMem.db.close();
+  const brokenHealthRes = await invokeRoute(openMemCtx, {
+    method: 'GET',
+    path: '/api/health',
+    headers: { origin: 'http://localhost:3001' },
+  });
+  assert.equal(brokenHealthRes.status, 503);
+  assert.equal(brokenHealthRes.json.databaseConnected, false);
+  assert.equal(brokenHealthRes.json.code, 'DATABASE_ERROR');
+
+  const brokenDbRes = await invokeRoute(
+    openMemCtx,
+    {
+      method: 'POST',
+      path: '/api/copilot/query',
+      headers: { origin: 'https://erp-aiatlasindia.vercel.app', 'content-type': 'application/json' },
+      body: { query: 'Show overdue receivables' },
+    }
+  );
+  openMemCtx.rateLimiter.destroy();
+  assert.equal(brokenDbRes.status, 503);
+  assert.equal(brokenDbRes.json.code, 'DATABASE_ERROR');
+  assert.equal(brokenDbRes.headers['access-control-allow-origin'], 'https://erp-aiatlasindia.vercel.app');
 } finally {
   if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = prevNodeEnv;

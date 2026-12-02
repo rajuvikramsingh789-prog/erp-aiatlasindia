@@ -13,11 +13,13 @@ import {
   History,
 } from 'lucide-react';
 import type { BackendHealth } from '../utils/api';
-import { KpiSkeleton, StatusBadge } from './common/ErpUi';
+import { ErrorAlert, KpiSkeleton, StatusBadge } from './common/ErpUi';
 
 interface HeroProps {
   backendHealth: BackendHealth | null;
+  healthError?: string | null;
   healthLoading?: boolean;
+  onRetryHealth?: () => void | Promise<void>;
   onNavigate?: (sectionId: string) => void;
   onExploreSandbox: () => void;
   onExploreCalculator: () => void;
@@ -27,13 +29,23 @@ interface HeroProps {
 
 export const Hero: React.FC<HeroProps> = ({
   backendHealth,
+  healthError = null,
   healthLoading = false,
+  onRetryHealth,
   onNavigate,
   onExploreSandbox,
   onExploreCalculator,
   onOpenAuditTrail,
   onOpenAuditModal,
 }) => {
+  const isDbConnected = Boolean(backendHealth && backendHealth.databaseConnected !== false && backendHealth.counts);
+  const counts = backendHealth?.counts;
+  const isDatabaseEmpty =
+    isDbConnected &&
+    !backendHealth?.company &&
+    (counts?.skuCount ?? 0) === 0 &&
+    (counts?.debtorCount ?? 0) === 0 &&
+    (counts?.invoiceCount ?? 0) === 0;
   return (
     <section id="overview" className="relative pt-8 pb-14 lg:pt-12 lg:pb-16 overflow-hidden border-b border-border-subtle">
       <div className="absolute inset-0 pointer-events-none opacity-[0.03] bg-[radial-gradient(#0F766E_1px,transparent_1px)] [background-size:24px_24px]" />
@@ -145,38 +157,52 @@ export const Hero: React.FC<HeroProps> = ({
                   </div>
                   <div className="min-w-0">
                     <h2 className="text-xs font-bold text-charcoal-deep truncate">
-                      {backendHealth?.company?.companyName || 'Live ERP Runtime Telemetry'}
+                      {backendHealth?.company?.companyName ||
+                        (isDbConnected ? 'Connected — No Company Configured' : 'Live ERP Runtime Telemetry')}
                     </h2>
                     <p className="text-[11px] text-charcoal-muted font-mono truncate">
                       {backendHealth?.company?.gstin
                         ? `GSTIN: ${backendHealth.company.gstin}`
-                        : 'No active company configured yet'}
+                        : isDbConnected
+                        ? 'Database connected — onboard a company to begin'
+                        : 'Backend / database offline'}
                     </p>
                   </div>
                 </div>
                 <StatusBadge
-                  variant={healthLoading ? 'neutral' : backendHealth ? 'success' : 'warning'}
-                  label={healthLoading ? 'Checking...' : backendHealth ? 'API Online' : 'API Offline'}
+                  variant={healthLoading ? 'neutral' : isDbConnected ? 'success' : 'warning'}
+                  label={healthLoading ? 'Checking...' : isDbConnected ? 'API Online' : 'API Offline'}
                 />
               </div>
 
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-1.5 font-mono text-[11px]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-charcoal-muted">Storage Engine:</span>
-                  <span className="font-bold text-charcoal-deep">
+                  <span className={`font-bold ${isDbConnected ? 'text-charcoal-deep' : 'text-rose-700'}`}>
                     {backendHealth?.database || (healthLoading ? 'Connecting...' : 'Not Connected')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-charcoal-muted">Tally Bridge Target:</span>
-                  <span className="font-bold text-emerald-deep">
-                    {backendHealth?.tallyEndpoint || 'On-Premise Port 9000 (Bridge)'}
+                  <span className="font-bold text-charcoal-deep">
+                    {backendHealth?.tallyEndpoint
+                      ? `${backendHealth.tallyEndpoint} (Local Windows Bridge)`
+                      : '127.0.0.1:9000 (Local Windows Bridge)'}
                   </span>
                 </div>
               </div>
 
               {healthLoading && !backendHealth ? (
                 <KpiSkeleton count={4} />
+              ) : !isDbConnected ? (
+                <ErrorAlert
+                  title="Backend / Database Disconnected"
+                  message={
+                    healthError ||
+                    'Could not reach the Node.js ERP backend API or verify SQLite database connectivity.'
+                  }
+                  onRetry={onRetryHealth ? () => void onRetryHealth() : undefined}
+                />
               ) : (
                 <div className="p-3.5 rounded-xl bg-emerald-tint/50 border border-emerald/25 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
@@ -184,45 +210,51 @@ export const Hero: React.FC<HeroProps> = ({
                       <Database className="w-3.5 h-3.5 text-emerald" /> Verified Database Counts
                     </span>
                     <span className="text-[10px] font-mono text-emerald-deep font-bold">
-                      erp_atlas.db
+                      {backendHealth?.databaseFile || 'erp_atlas.db'}
                     </span>
                   </div>
+
+                  {isDatabaseEmpty && (
+                    <div className="p-2.5 rounded-lg bg-amber-tint/70 border border-amber/30 text-[11px] text-amber-deep">
+                      SQLite database is connected cleanly, with 0 records imported yet. Import Tally XML or Excel data in Workspace.
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-[11px] font-mono-numbers">
                     <div className="bg-white rounded-lg p-2.5 border border-emerald/20">
                       <span className="block text-[10px] text-charcoal-muted">Debtors</span>
                       <span className="text-sm font-extrabold text-charcoal-deep">
-                        {backendHealth?.counts.debtorCount ?? 0}
+                        {counts?.debtorCount ?? 0}
                       </span>
                     </div>
                     <div className="bg-white rounded-lg p-2.5 border border-emerald/20">
                       <span className="block text-[10px] text-charcoal-muted">SKUs</span>
                       <span className="text-sm font-extrabold text-charcoal-deep">
-                        {backendHealth?.counts.skuCount ?? 0}
+                        {counts?.skuCount ?? 0}
                       </span>
                     </div>
                     <div className="bg-white rounded-lg p-2.5 border border-emerald/20">
                       <span className="block text-[10px] text-charcoal-muted">Vouchers</span>
                       <span className="text-sm font-extrabold text-charcoal-deep">
-                        {backendHealth?.counts.invoiceCount ?? 0}
+                        {counts?.invoiceCount ?? 0}
                       </span>
                     </div>
                     <div className="bg-white rounded-lg p-2.5 border border-emerald/20">
                       <span className="block text-[10px] text-charcoal-muted">Purchase / 2B</span>
                       <span className="text-sm font-extrabold text-charcoal-deep">
-                        {backendHealth?.counts.gstrCount ?? 0}
+                        {counts?.gstrCount ?? 0}
                       </span>
                     </div>
                     <div className="bg-white rounded-lg p-2.5 border border-emerald/20">
                       <span className="block text-[10px] text-charcoal-muted">Godowns</span>
                       <span className="text-sm font-extrabold text-charcoal-deep">
-                        {backendHealth?.counts.godownCount ?? 0}
+                        {counts?.godownCount ?? 0}
                       </span>
                     </div>
                     <div className="bg-white rounded-lg p-2.5 border border-emerald/20">
                       <span className="block text-[10px] text-charcoal-muted">Stock Moves</span>
                       <span className="text-sm font-extrabold text-charcoal-deep">
-                        {backendHealth?.counts.movementCount ?? 0}
+                        {counts?.movementCount ?? 0}
                       </span>
                     </div>
                   </div>

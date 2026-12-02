@@ -14,12 +14,24 @@ import type {
 } from '../types/erp';
 import { fetchJson } from './client';
 
-export async function checkBackendHealth(): Promise<BackendHealth | null> {
+export async function fetchBackendHealthDiagnostic(): Promise<{
+  health: BackendHealth | null;
+  error: string | null;
+}> {
   try {
-    return await fetchJson<BackendHealth>('/api/health', undefined, 2500);
-  } catch {
-    return null;
+    const health = await fetchJson<BackendHealth>('/api/health', undefined, 4000);
+    return { health, error: null };
+  } catch (err) {
+    return {
+      health: null,
+      error: err instanceof Error ? err.message : 'Unable to reach ERP backend health endpoint.',
+    };
   }
+}
+
+export async function checkBackendHealth(): Promise<BackendHealth | null> {
+  const { health } = await fetchBackendHealthDiagnostic();
+  return health;
 }
 
 export async function checkTallyConnectorStatus(): Promise<TallyStatusResponse> {
@@ -27,10 +39,14 @@ export async function checkTallyConnectorStatus(): Promise<TallyStatusResponse> 
 }
 
 export async function queryTallyCopilot(query: string): Promise<CopilotQueryResponse> {
-  return fetchJson<CopilotQueryResponse>('/api/copilot/query', {
-    method: 'POST',
-    body: JSON.stringify({ query }),
-  });
+  return fetchJson<CopilotQueryResponse>(
+    '/api/copilot/query',
+    {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+    },
+    8000
+  );
 }
 
 export async function fetchInventoryPredictions(

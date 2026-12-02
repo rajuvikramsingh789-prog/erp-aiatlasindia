@@ -98,7 +98,7 @@ export const InteractiveSandbox: React.FC<InteractiveSandboxProps> = ({
             <span className="font-bold font-mono text-emerald-deep">{activeCompanyName}</span>
             <span className="text-slate-300 hidden sm:inline">|</span>
             <span className="font-mono text-slate-500">
-              {backendHealth ? `${backendHealth.counts.skuCount} SKUs • ${activeGstin}` : 'Backend Offline'}
+              {backendHealth?.counts ? `${backendHealth.counts.skuCount} SKUs • ${activeGstin}` : 'Backend Offline'}
             </span>
             {backendHealth && (
               <>

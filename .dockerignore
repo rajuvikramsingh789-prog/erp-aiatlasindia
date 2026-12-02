@@ -8,6 +8,11 @@ dist/
 **/dist/
 frontend/dist/
 database/data/
+imports/
+*.xlsx
+*.xls
+*.xlsm
+*.xlsb
 .env
 .env.*
 !.env.example

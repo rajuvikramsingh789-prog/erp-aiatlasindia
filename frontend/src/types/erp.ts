@@ -263,9 +263,13 @@ export interface BackendHealth {
   environment: string;
   publicDomain: string;
   database: string;
+  databaseConnected?: boolean;
+  databaseFile?: string;
+  copilotReady?: boolean;
   tallyEndpoint: string;
   authRequired?: boolean;
   hasUsers?: boolean;
+  error?: string;
   company: CompanyHealthInfo | null;
   counts: {
     skuCount: number;
@@ -276,7 +280,7 @@ export interface BackendHealth {
     movementCount?: number;
     auditCount: number;
     roiCount: number;
-  };
+  } | null;
   timestamp: string;
 }
 

@@ -59,6 +59,7 @@ export const TallyCopilot: React.FC<TallyCopilotProps> = ({ backendHealth }) => 
   const [customInput, setCustomInput] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastAttemptedQuery, setLastAttemptedQuery] = useState<string | null>(null);
   const [copiedAction, setCopiedAction] = useState<boolean>(false);
   const [showAllCitations, setShowAllCitations] = useState<boolean>(false);
   const [activeQuery, setActiveQuery] = useState<CopilotQueryResponse | null>(null);
@@ -67,6 +68,7 @@ export const TallyCopilot: React.FC<TallyCopilotProps> = ({ backendHealth }) => 
     setIsLoading(true);
     setErrorMsg(null);
     setShowAllCitations(false);
+    setLastAttemptedQuery(queryText);
     setActiveQueryIndex(typeof presetIdx === 'number' ? presetIdx : -1);
     try {
       const result = await queryTallyCopilot(queryText);
@@ -175,7 +177,7 @@ export const TallyCopilot: React.FC<TallyCopilotProps> = ({ backendHealth }) => 
             <Database className="w-3 h-3 text-emerald" />
             {activeQuery?.executionMs !== undefined
               ? `SQLite Query (${activeQuery.executionMs}ms)`
-              : `${backendHealth?.counts.debtorCount ?? 0} Debtors • ${backendHealth?.counts.skuCount ?? 0} SKUs`}
+              : `${backendHealth?.counts?.debtorCount ?? 0} Debtors • ${backendHealth?.counts?.skuCount ?? 0} SKUs`}
           </span>
         </div>
       </div>
@@ -211,7 +213,7 @@ export const TallyCopilot: React.FC<TallyCopilotProps> = ({ backendHealth }) => 
           <ErrorAlert
             title="Copilot Query Failed"
             message={errorMsg}
-            onRetry={activeQuery ? () => void runCopilotQuery(activeQuery.query) : undefined}
+            onRetry={lastAttemptedQuery ? () => void runCopilotQuery(lastAttemptedQuery) : undefined}
           />
         )}
 

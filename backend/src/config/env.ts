@@ -40,6 +40,7 @@ loadEnvFileIfExists(path.join(MONOREPO_ROOT, '.env'));
 const PRODUCTION_ALLOWED_ORIGINS = [
   'https://erp.aiatlasindia.com',
   'https://www.erp.aiatlasindia.com',
+  'https://erp-aiatlasindia.vercel.app',
 ];
 
 const DEV_ALLOWED_ORIGINS = [

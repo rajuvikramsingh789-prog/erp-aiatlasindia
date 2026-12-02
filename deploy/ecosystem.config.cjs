@@ -19,7 +19,7 @@ module.exports = {
         TRUST_PROXY: 'true',
         PUBLIC_DOMAIN: 'https://erp.aiatlasindia.com',
         API_BASE_URL: 'https://erp.aiatlasindia.com',
-        CORS_ALLOWED_ORIGINS: 'https://erp.aiatlasindia.com,https://www.erp.aiatlasindia.com',
+        CORS_ALLOWED_ORIGINS: 'https://erp.aiatlasindia.com,https://www.erp.aiatlasindia.com,https://erp-aiatlasindia.vercel.app',
         DATABASE_PATH: '/var/lib/erp-aiatlasindia/erp_atlas.db',
         FRONTEND_DIST_DIR: '/opt/erp-aiatlasindia/frontend/dist',
         AUTH_REQUIRED: 'true',

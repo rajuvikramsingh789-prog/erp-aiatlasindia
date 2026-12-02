@@ -12,8 +12,8 @@ import { Footer } from './components/Footer';
 import { AuditModal, type AuditModalTab } from './components/common/AuditModal';
 import { AuthModal } from './components/common/AuthModal';
 import {
-  checkBackendHealth,
   fetchAuthStatus,
+  fetchBackendHealthDiagnostic,
   type AuthStatusResponse,
   type AuthUser,
   type BackendHealth,
@@ -27,6 +27,7 @@ export const App: React.FC = () => {
   const [auditModalTab, setAuditModalTab] = useState<AuditModalTab>('trail');
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [backendHealth, setBackendHealth] = useState<BackendHealth | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [healthLoading, setHealthLoading] = useState<boolean>(true);
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
 
@@ -36,20 +37,27 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshHealth = useCallback(async () => {
-    const [health, auth] = await Promise.all([
-      checkBackendHealth(),
-      fetchAuthStatus().catch(() => null),
-    ]);
-    setBackendHealth(health);
-    if (auth) setAuthStatus(auth);
+    setHealthLoading(true);
+    try {
+      const [diag, auth] = await Promise.all([
+        fetchBackendHealthDiagnostic(),
+        fetchAuthStatus().catch(() => null),
+      ]);
+      setBackendHealth(diag.health);
+      setHealthError(diag.error);
+      if (auth) setAuthStatus(auth);
+    } finally {
+      setHealthLoading(false);
+    }
   }, []);
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([checkBackendHealth(), fetchAuthStatus().catch(() => null)])
-      .then(([health, auth]) => {
+    Promise.all([fetchBackendHealthDiagnostic(), fetchAuthStatus().catch(() => null)])
+      .then(([diag, auth]) => {
         if (!mounted) return;
-        setBackendHealth(health);
+        setBackendHealth(diag.health);
+        setHealthError(diag.error);
         if (auth) setAuthStatus(auth);
       })
       .finally(() => {
@@ -106,13 +114,15 @@ export const App: React.FC = () => {
         onOpenAuthModal={() => setIsAuthModalOpen(true)}
         authUser={authStatus?.user ?? null}
         authRequired={authStatus?.authEnabled ?? false}
-        backendConnected={Boolean(backendHealth)}
+        backendConnected={Boolean(backendHealth && backendHealth.databaseConnected !== false)}
       />
 
       <main className="flex-1">
         <Hero
           backendHealth={backendHealth}
+          healthError={healthError}
           healthLoading={healthLoading}
+          onRetryHealth={refreshHealth}
           onNavigate={scrollToSection}
           onExploreSandbox={() => scrollToSection('sandbox')}
           onExploreCalculator={() => scrollToSection('roi-calculator')}
