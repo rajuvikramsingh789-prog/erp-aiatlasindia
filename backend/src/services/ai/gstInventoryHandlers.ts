@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '../../../../database/src/index.ts';
 import { computeInventoryIntelligence } from '../inventoryIntelligence.ts';
 import {
   computeDateBounds,
@@ -10,32 +10,30 @@ import {
   type DraftPayload,
 } from './types.ts';
 
-export function handleSkuMarginQuery(
-  db: DatabaseSync,
+export async function handleSkuMarginQuery(
+  db: DbClient,
   company: ActiveCompany,
   queryText: string
-): DraftPayload {
+): Promise<DraftPayload> {
   const skuMatch = queryText.match(/SKU-[A-Z0-9-]+/i);
   const queryPlan = skuMatch
     ? 'SELECT id, sku, item_name, uom, current_stock, q3_revenue, q4_revenue, q3_cogs, q4_cogs, q3_units, q4_units FROM inventory_items WHERE company_id = ? AND UPPER(sku) = ?'
     : 'SELECT id, sku, item_name, uom, current_stock, q3_revenue, q4_revenue, q3_cogs, q4_cogs, q3_units, q4_units FROM inventory_items WHERE company_id = ? ORDER BY q4_revenue DESC LIMIT 1';
   const queryParams: (string | number)[] = skuMatch ? [company.id, skuMatch[0].toUpperCase()] : [company.id];
 
-  const sku = db.prepare(queryPlan).get(...queryParams) as
-    | {
-        id: number;
-        sku: string;
-        item_name: string;
-        uom: string;
-        current_stock: number;
-        q3_revenue: number;
-        q4_revenue: number;
-        q3_cogs: number;
-        q4_cogs: number;
-        q3_units: number;
-        q4_units: number;
-      }
-    | undefined;
+  const sku = await db.queryOne<{
+    id: number;
+    sku: string;
+    item_name: string;
+    uom: string;
+    current_stock: number;
+    q3_revenue: number;
+    q4_revenue: number;
+    q3_cogs: number;
+    q4_cogs: number;
+    q3_units: number;
+    q4_units: number;
+  }>(queryPlan, queryParams);
 
   if (!sku) {
     return {
@@ -58,16 +56,7 @@ export function handleSkuMarginQuery(
   }
 
   if (sku.q3_revenue === 0 && sku.q4_revenue === 0) {
-    const voucherLines = db
-      .prepare(
-        `SELECT v.id as voucher_id, v.voucher_type, v.voucher_number, v.voucher_date,
-                vi.quantity, vi.rate, vi.taxable_value, vi.line_total
-         FROM voucher_items vi
-         JOIN vouchers v ON v.id = vi.voucher_id
-         WHERE v.company_id = ? AND (vi.item_id = ? OR UPPER(vi.sku) = ?)
-         ORDER BY v.voucher_date DESC`
-      )
-      .all(company.id, sku.id, sku.sku.toUpperCase()) as Array<{
+    const voucherLines = await db.queryAll<{
       voucher_id: number;
       voucher_type: string;
       voucher_number: string;
@@ -76,7 +65,15 @@ export function handleSkuMarginQuery(
       rate: number;
       taxable_value: number;
       line_total: number;
-    }>;
+    }>(
+      `SELECT v.id as voucher_id, v.voucher_type, v.voucher_number, v.voucher_date,
+              vi.quantity, vi.rate, vi.taxable_value, vi.line_total
+       FROM voucher_items vi
+       JOIN vouchers v ON v.id = vi.voucher_id
+       WHERE v.company_id = ? AND (vi.item_id = ? OR UPPER(vi.sku) = ?)
+       ORDER BY v.voucher_date DESC`,
+      [company.id, sku.id, sku.sku.toUpperCase()]
+    );
 
     if (voucherLines.length === 0) {
       return {
@@ -199,11 +196,11 @@ export function handleSkuMarginQuery(
   };
 }
 
-export function handleGstQuery(
-  db: DatabaseSync,
+export async function handleGstQuery(
+  db: DbClient,
   company: ActiveCompany,
   queryText: string
-): DraftPayload {
+): Promise<DraftPayload> {
   const lower = queryText.toLowerCase();
   const isGstr2bOnly =
     lower.includes('2b') || lower.includes('itc') || lower.includes('mismatch') || lower.includes('vendor');
@@ -212,7 +209,7 @@ export function handleGstQuery(
     const queryPlan =
       "SELECT id, party_name, voucher_number, voucher_date, total_tax_amount, gstr2b_status, gstr2b_action FROM vouchers WHERE company_id = ? AND voucher_type = 'Purchase' ORDER BY voucher_date DESC, id DESC";
     const queryParams: (string | number)[] = [company.id];
-    const rows = db.prepare(queryPlan).all(...queryParams) as Array<{
+    const rows = await db.queryAll<{
       id: number;
       party_name: string;
       voucher_number: string;
@@ -220,7 +217,7 @@ export function handleGstQuery(
       total_tax_amount: number;
       gstr2b_status: string;
       gstr2b_action: string;
-    }>;
+    }>(queryPlan, queryParams);
 
     if (rows.length === 0) {
       return {
@@ -301,7 +298,7 @@ export function handleGstQuery(
     queryParams.push(fromDate, toDate);
   }
   const queryPlan = `SELECT id, voucher_type, voucher_number, voucher_date, party_name, tax_regime, taxable_amount, cgst_amount, sgst_amount, igst_amount, total_tax_amount FROM vouchers WHERE ${clauses.join(' AND ')} ORDER BY voucher_date DESC, id DESC`;
-  const rows = db.prepare(queryPlan).all(...queryParams) as Array<{
+  const rows = await db.queryAll<{
     id: number;
     voucher_type: string;
     voucher_number: string;
@@ -313,7 +310,7 @@ export function handleGstQuery(
     sgst_amount: number;
     igst_amount: number;
     total_tax_amount: number;
-  }>;
+  }>(queryPlan, queryParams);
 
   if (rows.length === 0) {
     return {
@@ -388,11 +385,11 @@ export function handleGstQuery(
   };
 }
 
-export function handleStockMovementsQuery(
-  db: DatabaseSync,
+export async function handleStockMovementsQuery(
+  db: DbClient,
   company: ActiveCompany,
   queryText: string
-): DraftPayload {
+): Promise<DraftPayload> {
   const skuMatch = queryText.match(/SKU-[A-Z0-9-]+/i);
   const { fromDate, toDate } = extractDateRange(queryText);
   const clauses = ['m.company_id = ?'];
@@ -407,7 +404,7 @@ export function handleStockMovementsQuery(
   }
 
   const queryPlan = `SELECT m.id, m.movement_type, m.quantity, m.unit_rate, m.reference_type, m.reference_id, m.moved_at, i.sku, i.item_name, i.uom, COALESCE(sg.name, '') as src_godown, COALESCE(dg.name, '') as dst_godown FROM stock_movements m JOIN inventory_items i ON i.id = m.item_id LEFT JOIN godowns sg ON sg.id = m.source_godown_id LEFT JOIN godowns dg ON dg.id = m.destination_godown_id WHERE ${clauses.join(' AND ')} ORDER BY m.moved_at DESC, m.id DESC LIMIT 100`;
-  const rows = db.prepare(queryPlan).all(...queryParams) as Array<{
+  const rows = await db.queryAll<{
     id: number;
     movement_type: string;
     quantity: number;
@@ -420,7 +417,7 @@ export function handleStockMovementsQuery(
     uom: string;
     src_godown: string;
     dst_godown: string;
-  }>;
+  }>(queryPlan, queryParams);
 
   if (rows.length === 0) {
     return {
@@ -485,18 +482,18 @@ export function handleStockMovementsQuery(
   };
 }
 
-export function handleInventoryIntelQuery(
-  db: DatabaseSync,
+export async function handleInventoryIntelQuery(
+  db: DbClient,
   company: ActiveCompany,
   queryText: string
-): DraftPayload {
+): Promise<DraftPayload> {
   const lower = queryText.toLowerCase();
   const lookbackDays = extractLookbackDays(queryText, 90);
   const queryPlan =
     "SELECT i.*, sm.total_out_qty, sm.movement_count, sm.distinct_days FROM inventory_items i LEFT JOIN stock_movements sm ON sm.item_id = i.id AND sm.movement_type = 'OUT' WHERE i.company_id = ? AND substr(sm.moved_at, 1, 10) >= ?";
   const lookbackStart = new Date(Date.now() - lookbackDays * 86400000).toISOString().slice(0, 10);
   const queryParams: (string | number)[] = [company.id, lookbackStart];
-  const items = computeInventoryIntelligence(db, { lookbackDays });
+  const items = await computeInventoryIntelligence(db, { lookbackDays });
 
   if (items.length === 0) {
     return {
@@ -578,11 +575,11 @@ export function handleInventoryIntelQuery(
   };
 }
 
-export function handleGeneralSearch(
-  db: DatabaseSync,
+export async function handleGeneralSearch(
+  db: DbClient,
   company: ActiveCompany,
   queryText: string
-): DraftPayload {
+): Promise<DraftPayload> {
   const stopWords = new Set([
     'what',
     'which',
@@ -632,36 +629,30 @@ export function handleGeneralSearch(
   }
 
   const pattern = `%${tokens[0]}%`;
-  const ledgers = db
-    .prepare(
-      'SELECT id, ledger_name, ledger_group, current_balance, updated_at FROM ledgers WHERE company_id = ? AND (LOWER(ledger_name) LIKE ? OR LOWER(gstin) LIKE ?) LIMIT 15'
-    )
-    .all(company.id, pattern, pattern) as Array<{
+  const ledgers = await db.queryAll<{
     id: number;
     ledger_name: string;
     ledger_group: string;
     current_balance: number;
     updated_at: string;
-  }>;
+  }>(
+    'SELECT id, ledger_name, ledger_group, current_balance, updated_at FROM ledgers WHERE company_id = ? AND (LOWER(ledger_name) LIKE ? OR LOWER(gstin) LIKE ?) LIMIT 15',
+    [company.id, pattern, pattern]
+  );
 
-  const vouchers = db
-    .prepare(
-      'SELECT id, voucher_type, voucher_number, voucher_date, party_name, grand_total FROM vouchers WHERE company_id = ? AND (LOWER(voucher_number) LIKE ? OR LOWER(party_name) LIKE ?) ORDER BY voucher_date DESC LIMIT 15'
-    )
-    .all(company.id, pattern, pattern) as Array<{
+  const vouchers = await db.queryAll<{
     id: number;
     voucher_type: string;
     voucher_number: string;
     voucher_date: string;
     party_name: string;
     grand_total: number;
-  }>;
+  }>(
+    'SELECT id, voucher_type, voucher_number, voucher_date, party_name, grand_total FROM vouchers WHERE company_id = ? AND (LOWER(voucher_number) LIKE ? OR LOWER(party_name) LIKE ?) ORDER BY voucher_date DESC LIMIT 15',
+    [company.id, pattern, pattern]
+  );
 
-  const items = db
-    .prepare(
-      'SELECT id, sku, item_name, uom, current_stock, unit_cost, updated_at FROM inventory_items WHERE company_id = ? AND (LOWER(sku) LIKE ? OR LOWER(item_name) LIKE ?) LIMIT 15'
-    )
-    .all(company.id, pattern, pattern) as Array<{
+  const items = await db.queryAll<{
     id: number;
     sku: string;
     item_name: string;
@@ -669,7 +660,10 @@ export function handleGeneralSearch(
     current_stock: number;
     unit_cost: number;
     updated_at: string;
-  }>;
+  }>(
+    'SELECT id, sku, item_name, uom, current_stock, unit_cost, updated_at FROM inventory_items WHERE company_id = ? AND (LOWER(sku) LIKE ? OR LOWER(item_name) LIKE ?) LIMIT 15',
+    [company.id, pattern, pattern]
+  );
 
   const totalFound = ledgers.length + vouchers.length + items.length;
   const queryPlan =

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '../../../../database/src/index.ts';
 import {
   computeDateBounds,
   extractAmountThreshold,
@@ -9,16 +9,16 @@ import {
   type DraftPayload,
 } from './types.ts';
 
-export function handleReminderDraft(
-  db: DatabaseSync,
+export async function handleReminderDraft(
+  db: DbClient,
   company: ActiveCompany,
   queryText: string
-): DraftPayload {
+): Promise<DraftPayload> {
   const lower = queryText.toLowerCase();
   const queryPlan =
     "SELECT id, ledger_name, gstin, contact_person, phone, overdue_amount, oldest_bill_ref, oldest_bill_date, days_overdue FROM ledgers WHERE company_id = ? AND ledger_group = 'Sundry Debtors' ORDER BY days_overdue DESC";
   const queryParams: (string | number)[] = [company.id];
-  const debtors = db.prepare(queryPlan).all(...queryParams) as Array<{
+  const debtors = await db.queryAll<{
     id: number;
     ledger_name: string;
     gstin: string;
@@ -28,7 +28,7 @@ export function handleReminderDraft(
     oldest_bill_ref: string;
     oldest_bill_date: string;
     days_overdue: number;
-  }>;
+  }>(queryPlan, queryParams);
 
   const specificMention = debtors.find((d) =>
     lower.includes(d.ledger_name.toLowerCase().split(' (')[0])
@@ -102,16 +102,16 @@ export function handleReminderDraft(
   };
 }
 
-export function handleExecutiveOverview(
-  db: DatabaseSync,
+export async function handleExecutiveOverview(
+  db: DbClient,
   company: ActiveCompany,
   queryText: string
-): DraftPayload {
+): Promise<DraftPayload> {
   const queryPlan =
     'SELECT voucher_type, COUNT(*) as cnt, MIN(voucher_date) as min_date, MAX(voucher_date) as max_date, COALESCE(SUM(taxable_amount),0) as taxable, COALESCE(SUM(total_tax_amount),0) as tax, COALESCE(SUM(grand_total),0) as total FROM vouchers WHERE company_id = ? GROUP BY voucher_type';
   const queryParams: (string | number)[] = [company.id];
 
-  const vchGroups = db.prepare(queryPlan).all(...queryParams) as Array<{
+  const vchGroups = await db.queryAll<{
     voucher_type: string;
     cnt: number;
     min_date: string;
@@ -119,42 +119,38 @@ export function handleExecutiveOverview(
     taxable: number;
     tax: number;
     total: number;
-  }>;
+  }>(queryPlan, queryParams);
 
-  const ledgerGroups = db
-    .prepare(
-      'SELECT ledger_group, COUNT(*) as cnt, COALESCE(SUM(current_balance),0) as bal, COALESCE(SUM(overdue_amount),0) as overdue FROM ledgers WHERE company_id = ? GROUP BY ledger_group ORDER BY ledger_group ASC'
-    )
-    .all(company.id) as Array<{
+  const ledgerGroups = await db.queryAll<{
     ledger_group: string;
     cnt: number;
     bal: number;
     overdue: number;
-  }>;
+  }>(
+    'SELECT ledger_group, COUNT(*) as cnt, COALESCE(SUM(current_balance),0) as bal, COALESCE(SUM(overdue_amount),0) as overdue FROM ledgers WHERE company_id = ? GROUP BY ledger_group ORDER BY ledger_group ASC',
+    [company.id]
+  );
 
-  const invAgg = db
-    .prepare(
-      'SELECT COUNT(*) as sku_cnt, COALESCE(SUM(current_stock),0) as total_units, COALESCE(SUM(current_stock * unit_cost),0) as stock_val FROM inventory_items WHERE company_id = ?'
-    )
-    .get(company.id) as { sku_cnt: number; total_units: number; stock_val: number };
+  const invAgg = (await db.queryOne<{ sku_cnt: number; total_units: number; stock_val: number }>(
+    'SELECT COUNT(*) as sku_cnt, COALESCE(SUM(current_stock),0) as total_units, COALESCE(SUM(current_stock * unit_cost),0) as stock_val FROM inventory_items WHERE company_id = ?',
+    [company.id]
+  )) ?? { sku_cnt: 0, total_units: 0, stock_val: 0 };
 
-  const moveAgg = db
-    .prepare(
-      'SELECT COUNT(*) as move_cnt, MIN(moved_at) as min_moved, MAX(moved_at) as max_moved FROM stock_movements WHERE company_id = ?'
-    )
-    .get(company.id) as { move_cnt: number; min_moved: string | null; max_moved: string | null };
+  const moveAgg = (await db.queryOne<{ move_cnt: number; min_moved: string | null; max_moved: string | null }>(
+    'SELECT COUNT(*) as move_cnt, MIN(moved_at) as min_moved, MAX(moved_at) as max_moved FROM stock_movements WHERE company_id = ?',
+    [company.id]
+  )) ?? { move_cnt: 0, min_moved: null, max_moved: null };
 
-  const recentVouchers = db
-    .prepare(
-      'SELECT id, voucher_type, voucher_number, voucher_date, grand_total FROM vouchers WHERE company_id = ? ORDER BY voucher_date DESC, id DESC LIMIT 12'
-    )
-    .all(company.id) as Array<{
+  const recentVouchers = await db.queryAll<{
     id: number;
     voucher_type: string;
     voucher_number: string;
     voucher_date: string;
     grand_total: number;
-  }>;
+  }>(
+    'SELECT id, voucher_type, voucher_number, voucher_date, grand_total FROM vouchers WHERE company_id = ? ORDER BY voucher_date DESC, id DESC LIMIT 12',
+    [company.id]
+  );
 
   const totalVouchers = vchGroups.reduce((s, r) => s + r.cnt, 0);
   const totalLedgers = ledgerGroups.reduce((s, r) => s + r.cnt, 0);
@@ -257,11 +253,11 @@ export function handleExecutiveOverview(
   };
 }
 
-export function handleVoucherAggregationQuery(
-  db: DatabaseSync,
+export async function handleVoucherAggregationQuery(
+  db: DbClient,
   company: ActiveCompany,
   queryText: string
-): DraftPayload {
+): Promise<DraftPayload> {
   const lower = queryText.toLowerCase();
   const hasSales = lower.includes('sales') || lower.includes('revenue') || lower.includes('turnover');
   const hasPurchase = lower.includes('purchase') || lower.includes('vendor bill');
@@ -298,7 +294,7 @@ export function handleVoucherAggregationQuery(
   }
 
   const queryPlan = `SELECT id, voucher_type, voucher_number, voucher_date, party_name, taxable_amount, total_tax_amount, grand_total FROM vouchers WHERE ${clauses.join(' AND ')} ORDER BY voucher_date DESC, id DESC`;
-  const rows = db.prepare(queryPlan).all(...queryParams) as Array<{
+  const rows = await db.queryAll<{
     id: number;
     voucher_type: string;
     voucher_number: string;
@@ -307,7 +303,7 @@ export function handleVoucherAggregationQuery(
     taxable_amount: number;
     total_tax_amount: number;
     grand_total: number;
-  }>;
+  }>(queryPlan, queryParams);
 
   if (rows.length === 0) {
     return {
@@ -381,11 +377,11 @@ export function handleVoucherAggregationQuery(
   };
 }
 
-export function handleLedgerQuery(
-  db: DatabaseSync,
+export async function handleLedgerQuery(
+  db: DbClient,
   company: ActiveCompany,
   queryText: string
-): DraftPayload {
+): Promise<DraftPayload> {
   const lower = queryText.toLowerCase();
   const isCashBank = lower.includes('cash') || lower.includes('bank');
   const isPayables = lower.includes('creditor') || lower.includes('payable') || lower.includes('vendor') || lower.includes('supplier');
@@ -395,7 +391,7 @@ export function handleLedgerQuery(
     const queryPlan =
       "SELECT id, ledger_name, ledger_group, opening_balance, opening_balance_type, current_balance, status, updated_at FROM ledgers WHERE company_id = ? AND ledger_group = 'Cash/Bank' ORDER BY ABS(current_balance) DESC";
     const queryParams: (string | number)[] = [company.id];
-    const rows = db.prepare(queryPlan).all(...queryParams) as Array<{
+    const rows = await db.queryAll<{
       id: number;
       ledger_name: string;
       ledger_group: string;
@@ -404,7 +400,7 @@ export function handleLedgerQuery(
       current_balance: number;
       status: string;
       updated_at: string;
-    }>;
+    }>(queryPlan, queryParams);
 
     if (rows.length === 0) {
       return {
@@ -469,7 +465,7 @@ export function handleLedgerQuery(
     const queryPlan =
       'SELECT id, ledger_name, gstin, overdue_amount, current_balance, oldest_bill_ref, oldest_bill_date, days_overdue, credit_limit, status FROM ledgers WHERE company_id = ? AND ledger_group = ? AND overdue_amount >= ? AND days_overdue >= ? ORDER BY days_overdue DESC, overdue_amount DESC';
     const queryParams: (string | number)[] = [company.id, ledgerGroup, minAmount, minDays];
-    const rows = db.prepare(queryPlan).all(...queryParams) as Array<{
+    const rows = await db.queryAll<{
       id: number;
       ledger_name: string;
       gstin: string;
@@ -480,7 +476,7 @@ export function handleLedgerQuery(
       days_overdue: number;
       credit_limit: number;
       status: string;
-    }>;
+    }>(queryPlan, queryParams);
 
     if (rows.length === 0) {
       return {
@@ -547,7 +543,7 @@ export function handleLedgerQuery(
   const queryPlan =
     'SELECT id, ledger_name, ledger_group, gstin, current_balance, overdue_amount, updated_at, status FROM ledgers WHERE company_id = ? ORDER BY ABS(current_balance) DESC LIMIT 50';
   const queryParams: (string | number)[] = [company.id];
-  const rows = db.prepare(queryPlan).all(...queryParams) as Array<{
+  const rows = await db.queryAll<{
     id: number;
     ledger_name: string;
     ledger_group: string;
@@ -556,7 +552,7 @@ export function handleLedgerQuery(
     overdue_amount: number;
     updated_at: string;
     status: string;
-  }>;
+  }>(queryPlan, queryParams);
 
   if (rows.length === 0) {
     return {

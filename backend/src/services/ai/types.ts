@@ -1,6 +1,6 @@
 import type { getActiveCompany } from '../../../../database/src/index.ts';
 
-export type ActiveCompany = NonNullable<ReturnType<typeof getActiveCompany>>;
+export type ActiveCompany = NonNullable<Awaited<ReturnType<typeof getActiveCompany>>>;
 
 export interface AiCitation {
   entityType: string;
@@ -51,7 +51,7 @@ export interface GroundedTableSchema {
 
 export interface GroundedSchemaMetadata {
   grounded: true;
-  databaseEngine: 'SQLite WAL';
+  databaseEngine: 'SQLite WAL' | 'PostgreSQL';
   activeCompany: { id: number; companyCode: string; name: string; gstin: string; stateCode: string } | null;
   tables: GroundedTableSchema[];
 }

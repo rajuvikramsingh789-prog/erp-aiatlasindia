@@ -36,8 +36,8 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
 
   // Companies
   if (method === 'GET' && (pathname === '/api/company' || pathname === '/api/companies')) {
-    const companies = db.prepare('SELECT * FROM companies ORDER BY id ASC').all();
-    const company = getActiveCompany(db);
+    const companies = await db.queryAll('SELECT * FROM companies ORDER BY id ASC');
+    const company = await getActiveCompany(db);
     sendJson(req, res, 200, { company, companies }, config);
     return true;
   }
@@ -65,7 +65,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       return true;
     }
 
-    const company = upsertCompany(db, {
+    const company = await upsertCompany(db, {
       companyCode: body.companyCode,
       name: companyName,
       gstin: body.gstin,
@@ -80,7 +80,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       allowNegativeStock: body.allowNegativeStock,
     });
 
-    recordAiAuditLog(db, {
+    await recordAiAuditLog(db, {
       companyId: company.id,
       userId: authUser?.sub ?? null,
       module: 'company',
@@ -97,7 +97,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
   const companyActivateMatch = /^\/api\/companies\/(\d+)\/activate$/.exec(pathname);
   if (method === 'PATCH' && companyActivateMatch) {
     try {
-      const company = setActiveCompany(db, Number(companyActivateMatch[1]));
+      const company = await setActiveCompany(db, Number(companyActivateMatch[1]));
       sendJson(req, res, 200, { company }, config);
     } catch (err) {
       sendJson(req, res, 404, { error: err instanceof Error ? err.message : 'Company not found' }, config);
@@ -122,7 +122,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       allowNegativeStock?: boolean;
     }>(req);
     try {
-      const company = updateCompanyById(db, Number(companyIdMatch[1]), {
+      const company = await updateCompanyById(db, Number(companyIdMatch[1]), {
         name: body.companyName || body.name,
         gstin: body.gstin,
         address: body.address,
@@ -144,23 +144,21 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
 
   // Roles & Users
   if (method === 'GET' && pathname === '/api/roles') {
-    const roles = db.prepare('SELECT * FROM roles ORDER BY id ASC').all();
+    const roles = await db.queryAll('SELECT * FROM roles ORDER BY id ASC');
     sendJson(req, res, 200, { roles }, config);
     return true;
   }
 
   if (method === 'GET' && pathname === '/api/users') {
-    const users = db
-      .prepare(
-        'SELECT u.id, u.company_id, u.full_name, u.email, u.phone, u.is_active, r.name as role_name, u.created_at FROM users u JOIN roles r ON r.id = u.role_id ORDER BY u.id ASC'
-      )
-      .all();
+    const users = await db.queryAll(
+      'SELECT u.id, u.company_id, u.full_name, u.email, u.phone, u.is_active, r.name as role_name, u.created_at FROM users u JOIN roles r ON r.id = u.role_id ORDER BY u.id ASC'
+    );
     sendJson(req, res, 200, { users }, config);
     return true;
   }
 
   if (method === 'POST' && pathname === '/api/users') {
-    const company = ensureActiveCompanyOrError(db, req, res, config);
+    const company = await ensureActiveCompanyOrError(db, req, res, config);
     if (!company) return true;
     const body = await readJsonBody<{
       fullName?: string;
@@ -179,7 +177,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       passwordHash = hashPassword(pwd);
     }
 
-    const user = upsertUser(db, {
+    const user = await upsertUser(db, {
       companyId: company.id,
       fullName,
       email,
@@ -188,7 +186,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       passwordHash,
     });
 
-    recordAiAuditLog(db, {
+    await recordAiAuditLog(db, {
       companyId: company.id,
       userId: authUser?.sub ?? null,
       module: 'users',
@@ -204,7 +202,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
 
   // Ledgers
   if (method === 'GET' && pathname === '/api/ledgers') {
-    const company = getActiveCompany(db);
+    const company = await getActiveCompany(db);
     const group = url.searchParams.get('group');
     const search = url.searchParams.get('search')?.trim().toLowerCase();
     const clauses: string[] = [];
@@ -222,15 +220,16 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       params.push(`%${search}%`, `%${search}%`);
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const ledgers = db
-      .prepare(`SELECT * FROM ledgers ${whereSql} ORDER BY ledger_group ASC, ledger_name ASC`)
-      .all(...params);
+    const ledgers = await db.queryAll(
+      `SELECT * FROM ledgers ${whereSql} ORDER BY ledger_group ASC, ledger_name ASC`,
+      params
+    );
     sendJson(req, res, 200, { ledgers }, config);
     return true;
   }
 
   if (method === 'POST' && pathname === '/api/ledgers') {
-    const company = ensureActiveCompanyOrError(db, req, res, config);
+    const company = await ensureActiveCompanyOrError(db, req, res, config);
     if (!company) return true;
     const body = await readJsonBody<{
       ledgerName?: string;
@@ -254,7 +253,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       sendJson(req, res, 400, { error: 'ledgerName and ledgerGroup are required' }, config);
       return true;
     }
-    const saved = upsertLedger(db, {
+    const saved = await upsertLedger(db, {
       companyId: company.id,
       ledgerName: body.ledgerName,
       ledgerGroup: body.ledgerGroup,
@@ -281,7 +280,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
   if (ledgerIdMatch && method === 'PUT') {
     const body = await readJsonBody<Record<string, unknown>>(req);
     try {
-      const updated = updateLedgerById(db, Number(ledgerIdMatch[1]), body as Parameters<typeof updateLedgerById>[2]);
+      const updated = await updateLedgerById(db, Number(ledgerIdMatch[1]), body as Parameters<typeof updateLedgerById>[2]);
       sendJson(req, res, 200, { ledger: updated }, config);
     } catch (err) {
       sendJson(req, res, 404, { error: err instanceof Error ? err.message : 'Ledger not found' }, config);
@@ -290,7 +289,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
   }
   if (ledgerIdMatch && method === 'DELETE') {
     try {
-      deleteLedgerById(db, Number(ledgerIdMatch[1]));
+      await deleteLedgerById(db, Number(ledgerIdMatch[1]));
       sendJson(req, res, 200, { deleted: true }, config);
     } catch (err) {
       sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Cannot delete ledger' }, config);
@@ -300,16 +299,16 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
 
   // Godowns
   if (method === 'GET' && pathname === '/api/godowns') {
-    const company = getActiveCompany(db);
+    const company = await getActiveCompany(db);
     const godowns = company
-      ? db.prepare('SELECT * FROM godowns WHERE company_id = ? ORDER BY is_primary DESC, name ASC').all(company.id)
-      : db.prepare('SELECT * FROM godowns ORDER BY is_primary DESC, name ASC').all();
+      ? await db.queryAll('SELECT * FROM godowns WHERE company_id = ? ORDER BY is_primary DESC, name ASC', [company.id])
+      : await db.queryAll('SELECT * FROM godowns ORDER BY is_primary DESC, name ASC');
     sendJson(req, res, 200, { godowns }, config);
     return true;
   }
 
   if (method === 'POST' && pathname === '/api/godowns') {
-    const company = ensureActiveCompanyOrError(db, req, res, config);
+    const company = await ensureActiveCompanyOrError(db, req, res, config);
     if (!company) return true;
     const body = await readJsonBody<{
       godownCode?: string;
@@ -323,7 +322,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       sendJson(req, res, 400, { error: 'Godown name is required' }, config);
       return true;
     }
-    const saved = upsertGodown(db, {
+    const saved = await upsertGodown(db, {
       companyId: company.id,
       godownCode: body.godownCode,
       name: body.name,
@@ -340,7 +339,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
   if (godownIdMatch && method === 'PUT') {
     const body = await readJsonBody<Record<string, unknown>>(req);
     try {
-      const updated = updateGodownById(db, Number(godownIdMatch[1]), body as Parameters<typeof updateGodownById>[2]);
+      const updated = await updateGodownById(db, Number(godownIdMatch[1]), body as Parameters<typeof updateGodownById>[2]);
       sendJson(req, res, 200, { godown: updated }, config);
     } catch (err) {
       sendJson(req, res, 404, { error: err instanceof Error ? err.message : 'Godown not found' }, config);
@@ -349,7 +348,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
   }
   if (godownIdMatch && method === 'DELETE') {
     try {
-      deleteGodownById(db, Number(godownIdMatch[1]));
+      await deleteGodownById(db, Number(godownIdMatch[1]));
       sendJson(req, res, 200, { deleted: true }, config);
     } catch (err) {
       sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Cannot delete godown' }, config);
@@ -359,17 +358,16 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
 
   // Units & Stock Movements
   if (method === 'GET' && pathname === '/api/units') {
-    const company = getActiveCompany(db);
+    const company = await getActiveCompany(db);
     const units = company
-      ? db.prepare('SELECT * FROM units WHERE company_id = ? ORDER BY symbol ASC').all(company.id)
+      ? await db.queryAll('SELECT * FROM units WHERE company_id = ? ORDER BY symbol ASC', [company.id])
       : [];
     sendJson(req, res, 200, { units }, config);
     return true;
   }
 
   if (method === 'GET' && pathname === '/api/stock-movements') {
-    const movements = db
-      .prepare(`
+    const movements = await db.queryAll(`
         SELECT sm.*, i.sku, i.item_name, sg.name as source_godown_name, dg.name as destination_godown_name
         FROM stock_movements sm
         JOIN inventory_items i ON i.id = sm.item_id
@@ -377,14 +375,13 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
         LEFT JOIN godowns dg ON dg.id = sm.destination_godown_id
         ORDER BY sm.moved_at DESC, sm.id DESC
         LIMIT 50
-      `)
-      .all();
+      `);
     sendJson(req, res, 200, { movements }, config);
     return true;
   }
 
   if (method === 'POST' && pathname === '/api/stock-movements') {
-    const company = ensureActiveCompanyOrError(db, req, res, config);
+    const company = await ensureActiveCompanyOrError(db, req, res, config);
     if (!company) return true;
     const body = await readJsonBody<{
       sku?: string;
@@ -402,7 +399,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       return true;
     }
     try {
-      const result = recordStockMovement(db, {
+      const result = await recordStockMovement(db, {
         companyId: company.id,
         sku: body.sku,
         movementType: body.movementType,
@@ -423,20 +420,19 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
 
   // Inventory Items Master CRUD (supports canonical /api/inventory/items and alias /api/inventory/skus)
   if (method === 'GET' && pathname === '/api/inventory/items') {
-    const company = getActiveCompany(db);
+    const company = await getActiveCompany(db);
     const items = company
-      ? db
-          .prepare(
-            `SELECT i.*, COALESCE(g.name, '') as godown_name FROM inventory_items i LEFT JOIN godowns g ON g.id = i.primary_godown_id WHERE i.company_id = ? ORDER BY i.sku ASC`
-          )
-          .all(company.id)
+      ? await db.queryAll(
+          `SELECT i.*, COALESCE(g.name, '') as godown_name FROM inventory_items i LEFT JOIN godowns g ON g.id = i.primary_godown_id WHERE i.company_id = ? ORDER BY i.sku ASC`,
+          [company.id]
+        )
       : [];
     sendJson(req, res, 200, { items }, config);
     return true;
   }
 
   if (method === 'POST' && (pathname === '/api/inventory/items' || pathname === '/api/inventory/skus')) {
-    const company = ensureActiveCompanyOrError(db, req, res, config);
+    const company = await ensureActiveCompanyOrError(db, req, res, config);
     if (!company) return true;
     const isSkuAlias = pathname === '/api/inventory/skus';
     const body = await readJsonBody<{
@@ -476,7 +472,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
       return true;
     }
 
-    const saved = upsertInventoryItem(db, {
+    const saved = await upsertInventoryItem(db, {
       companyId: company.id,
       sku,
       itemName,
@@ -497,7 +493,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
     });
 
     if (isSkuAlias) {
-      recordAiAuditLog(db, {
+      await recordAiAuditLog(db, {
         companyId: company.id,
         userId: authUser?.sub ?? null,
         module: 'inventory',
@@ -516,7 +512,7 @@ export async function handleMastersRoutes(ctx: RouteContext): Promise<boolean> {
   const invItemMatch = /^\/api\/inventory\/items\/(\d+)$/.exec(pathname);
   if (invItemMatch && method === 'DELETE') {
     try {
-      deleteInventoryItemById(db, Number(invItemMatch[1]));
+      await deleteInventoryItemById(db, Number(invItemMatch[1]));
       sendJson(req, res, 200, { deleted: true }, config);
     } catch (err) {
       sendJson(req, res, 400, { error: err instanceof Error ? err.message : 'Cannot delete item' }, config);

@@ -84,10 +84,10 @@ const blockedCors = buildCorsHeaders('https://unauthorized-origin.example', conf
 assert.equal(blockedCors['Access-Control-Allow-Origin'], undefined);
 
 // 2. Verify empty database starts with zero fake/dummy business data
-const { db } = openDatabase(':memory:');
-const emptyCopilot = processCopilotQuery(db, 'Show overdue receivables above ₹50,000');
+const { db } = await openDatabase(':memory:');
+const emptyCopilot = await processCopilotQuery(db, 'Show overdue receivables above ₹50,000');
 assert.equal(emptyCopilot.type, 'empty');
-assert.equal(computeInventoryPredictions(db, false, 'All').length, 0);
+assert.equal((await computeInventoryPredictions(db, false, 'All')).length, 0);
 
 const ctx = { db, config, tallyClient: new TallyConnectorClient() };
 
@@ -572,10 +572,10 @@ const unapprovedConfirm = await invokeRoute(ctx, {
 assert.equal(unapprovedConfirm.status, 400);
 
 // Confirm draft was NOT persisted before user confirmation
-const preConfirmCheck = db
-  .prepare("SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_number = 'PUR-AI-101'")
-  .get() as { cnt: number };
-assert.equal(preConfirmCheck.cnt, 0);
+const preConfirmCheck = await db.queryOne<{ cnt: number }>(
+  "SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_number = 'PUR-AI-101'"
+);
+assert.equal(preConfirmCheck?.cnt, 0);
 
 // User confirms & saves draft
 const confirmRes = await invokeRoute(ctx, {
@@ -591,10 +591,10 @@ const confirmRes = await invokeRoute(ctx, {
 });
 assert.equal(confirmRes.status, 201, `Expected 201, got ${confirmRes.status}: ${JSON.stringify(confirmRes.json)}`);
 assert.equal(confirmRes.json.voucherNumber, 'PUR-AI-101');
-const postConfirmCheck = db
-  .prepare("SELECT current_stock FROM inventory_items WHERE sku = 'SKU-TEST-01'")
-  .get() as { current_stock: number };
-assert.equal(postConfirmCheck.current_stock, 14);
+const postConfirmCheck = await db.queryOne<{ current_stock: number }>(
+  "SELECT current_stock FROM inventory_items WHERE sku = 'SKU-TEST-01'"
+);
+assert.equal(postConfirmCheck?.current_stock, 14);
 
 // Raw OCR Invoice extraction stays preview-only and enforces reviewedAndApproved before DB commit
 const ocrPreviewRes = await invokeRoute(ctx, {
@@ -610,10 +610,10 @@ assert.equal(ocrPreviewRes.status, 200);
 assert.equal(ocrPreviewRes.json.status, 'DRAFT_FOR_REVIEW');
 assert.equal(ocrPreviewRes.json.saved, false);
 assert.ok(typeof ocrPreviewRes.json.confidenceScore === 'number');
-const preOcrDbCount = db
-  .prepare("SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_number = 'OCR-PUR-77'")
-  .get() as { cnt: number };
-assert.equal(preOcrDbCount.cnt, 0);
+const preOcrDbCount = await db.queryOne<{ cnt: number }>(
+  "SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_number = 'OCR-PUR-77'"
+);
+assert.equal(preOcrDbCount?.cnt, 0);
 
 const unapprovedSaveRes = await invokeRoute(ctx, {
   method: 'POST',
@@ -719,17 +719,18 @@ const sampleXml = generateTallyVoucherXML({
 assert.ok(sampleXml.includes('<VOUCHERNUMBER>INV-TEST-1</VOUCHERNUMBER>'));
 
 // Multi-day stock_movements transition SKU-SYNC-01 to sufficient history confidence
-const syncItemRow = db.prepare("SELECT id, company_id FROM inventory_items WHERE sku = 'SKU-SYNC-01'").get() as {
-  id: number;
-  company_id: number;
-};
+const syncItemRow = await db.queryOne<{ id: number; company_id: number }>(
+  "SELECT id, company_id FROM inventory_items WHERE sku = 'SKU-SYNC-01'"
+);
+assert.ok(syncItemRow);
 for (const daysAgo of [25, 18, 10, 3]) {
   const dt = new Date(Date.now() - daysAgo * 86400000).toISOString().slice(0, 10);
-  db.prepare(
-    "INSERT INTO stock_movements (company_id, item_id, movement_type, quantity, unit_rate, reference_type, reference_id, moved_at) VALUES (?, ?, 'OUT', 2, 1200, 'SO', ?, ?)"
-  ).run(syncItemRow.company_id, syncItemRow.id, `SO-HIST-${daysAgo}`, dt);
+  await db.execute(
+    "INSERT INTO stock_movements (company_id, item_id, movement_type, quantity, unit_rate, reference_type, reference_id, moved_at) VALUES (?, ?, 'OUT', 2, 1200, 'SO', ?, ?)",
+    [syncItemRow.company_id, syncItemRow.id, `SO-HIST-${daysAgo}`, dt]
+  );
 }
-const updatedPredict = computeInventoryPredictions(db, false, 'All', 90);
+const updatedPredict = await computeInventoryPredictions(db, false, 'All', 90);
 const syncAfterHist = updatedPredict.find((i) => i.skuCode === 'SKU-SYNC-01')!;
 assert.equal(syncAfterHist.outMovementCount, 4);
 assert.equal(syncAfterHist.distinctOutDays, 4);
@@ -739,11 +740,11 @@ assert.equal(syncAfterHist.hasSufficientHistory, true);
 assert.equal(syncAfterHist.insufficientHistoryReason, null);
 assert.ok(syncAfterHist.dailyDemandStdDev === 0);
 
-db.close();
+await db.close();
 
 // 5. AI Grounding with EMPTY DB — must never fabricate any numbers or entities
-const { db: emptyDb } = openDatabase(':memory:');
-const emptyGroundCheck = processCopilotQuery(emptyDb, 'Which debtors are overdue and what is our current stock?');
+const { db: emptyDb } = await openDatabase(':memory:');
+const emptyGroundCheck = await processCopilotQuery(emptyDb, 'Which debtors are overdue and what is our current stock?');
 assert.equal(emptyGroundCheck.type, 'empty');
 assert.equal(emptyGroundCheck.grounded, true);
 assert.equal(emptyGroundCheck.citations.length, 0);
@@ -751,12 +752,12 @@ assert.ok(
   emptyGroundCheck.aiSummary.toLowerCase().includes('no ') || emptyGroundCheck.aiSummary.toLowerCase().includes('not '),
   `Expected explicit empty-state message, got: ${emptyGroundCheck.aiSummary}`
 );
-const emptyPredict = computeInventoryPredictions(emptyDb, false, 'All');
+const emptyPredict = await computeInventoryPredictions(emptyDb, false, 'All');
 assert.equal(emptyPredict.length, 0);
-emptyDb.close();
+await emptyDb.close();
 
 // 6. Auth, RBAC (Admin / Accountant / Inventory Manager), Input Validation, Payload Size & Rate Limiting
-const { db: secDb } = openDatabase(':memory:');
+const { db: secDb } = await openDatabase(':memory:');
 const secConfig = {
   ...config,
   authJwtSecret: 'verify-test-secret-minimum-32-chars-long-key',
@@ -1136,7 +1137,7 @@ try {
   assert.equal(blockedPreflight.status, 403);
   assert.equal(blockedPreflight.headers['access-control-allow-origin'], undefined);
 
-  const openMem = openDatabase(':memory:');
+  const openMem = await openDatabase(':memory:');
   const openMemCtx = {
     ...ctx,
     db: openMem.db,
@@ -1162,7 +1163,7 @@ try {
   assert.equal(openHealthOk.json.copilotReady, true);
   assert.ok(typeof openHealthOk.json.databaseFile === 'string' && openHealthOk.json.databaseFile.length > 0);
 
-  openMem.db.close();
+  await openMem.db.close();
   const brokenHealthRes = await invokeRoute(openMemCtx, {
     method: 'GET',
     path: '/api/health',
@@ -1269,5 +1270,5 @@ if (fs.existsSync(path.join(distDir, 'index.html'))) {
   assert.equal(traversalStatus, 403);
 }
 
-secDb.close();
+await secDb.close();
 console.log('ALL BACKEND API, AI GROUNDING, AUTH, RBAC & RATE-LIMIT VERIFICATIONS PASSED');

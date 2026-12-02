@@ -23,6 +23,7 @@ interface NavbarProps {
   authRequired?: boolean;
   backendConnected?: boolean;
   databaseConnected?: boolean;
+  databaseDialect?: 'sqlite' | 'postgres';
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -35,6 +36,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   authRequired = false,
   backendConnected = false,
   databaseConnected = backendConnected,
+  databaseDialect,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -84,7 +86,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               <ShieldCheck className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">
                 {backendConnected && databaseConnected
-                  ? 'API + SQLite WAL Active'
+                  ? databaseDialect === 'postgres'
+                    ? 'API + PostgreSQL Active'
+                    : 'API + SQLite WAL Active'
                   : backendConnected
                   ? 'API Online • DB Disconnected'
                   : 'Backend Offline'}
@@ -117,7 +121,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-charcoal-muted font-medium tracking-tight hidden sm:block">
-                TallyPrime • GST • SQLite ACID Ledgers
+                TallyPrime • GST • ACID ERP Ledgers
               </p>
             </div>
           </button>

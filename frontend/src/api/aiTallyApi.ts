@@ -19,7 +19,7 @@ export async function fetchBackendHealthDiagnostic(): Promise<{
   error: string | null;
 }> {
   try {
-    const health = await fetchJson<BackendHealth>('/api/health', undefined, 4000);
+    const health = await fetchJson<BackendHealth>('/api/health', undefined, 30000);
     return { health, error: null };
   } catch (err) {
     if (
@@ -57,7 +57,7 @@ export async function queryTallyCopilot(query: string): Promise<CopilotQueryResp
       method: 'POST',
       body: JSON.stringify({ query }),
     },
-    8000
+    35000
   );
 }
 

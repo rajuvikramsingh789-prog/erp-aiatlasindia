@@ -1,4 +1,3 @@
-import type { DatabaseSync } from 'node:sqlite';
 import {
   acknowledgeTallyVoucherPushes,
   calculateVoucherGst,
@@ -6,6 +5,7 @@ import {
   postVoucherTransaction,
   recordAiAuditLog,
   upsertLedger,
+  type DbClient,
   type VoucherPostingInput,
 } from '../../../../database/src/index.ts';
 import { generateTallyVoucherImportXML, TallyConnectorClient } from '../../../../tally-connector/src/index.ts';
@@ -13,10 +13,10 @@ import type { SuggestedNewLedger } from './types.ts';
 
 /**
  * Validates mandatory user approval, creates optional approved ledgers, recalculates GST,
- * posts the voucher transaction atomically in SQLite, and optionally pushes XML to TallyPrime.
+ * posts the voucher transaction atomically in the database, and optionally pushes XML to TallyPrime.
  */
 export async function confirmAndPostVoucherDraft(
-  db: DatabaseSync,
+  db: DbClient,
   input: Omit<VoucherPostingInput, 'companyId'> & {
     newLedgersToCreate?: SuggestedNewLedger[];
     pushToTally?: boolean;
@@ -28,7 +28,7 @@ export async function confirmAndPostVoucherDraft(
     throw new Error('Explicit user review & approval (reviewedAndApproved: true) is required before posting.');
   }
 
-  const company = getActiveCompany(db);
+  const company = await getActiveCompany(db);
   if (!company) {
     throw new Error('No active company configured');
   }
@@ -36,7 +36,7 @@ export async function confirmAndPostVoucherDraft(
   if (Array.isArray(input.newLedgersToCreate)) {
     for (const l of input.newLedgersToCreate) {
       if (!l.ledgerName?.trim()) continue;
-      upsertLedger(db, {
+      await upsertLedger(db, {
         companyId: company.id,
         ledgerName: l.ledgerName,
         ledgerGroup: l.ledgerGroup,
@@ -70,9 +70,9 @@ export async function confirmAndPostVoucherDraft(
         })()
       : { ...input, companyId: company.id };
 
-  const posted = postVoucherTransaction(db, normalizedInput);
+  const posted = await postVoucherTransaction(db, normalizedInput);
 
-  recordAiAuditLog(db, {
+  await recordAiAuditLog(db, {
     companyId: company.id,
     module: 'ai_voucher_assistant',
     action: 'user_approved_post',
@@ -84,17 +84,15 @@ export async function confirmAndPostVoucherDraft(
 
   let tallyPushResult: { pushed: boolean; ok?: boolean; guid?: string; error?: string } | undefined;
   if (input.pushToTally) {
-    const persistedVoucher = db
-      .prepare('SELECT taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total FROM vouchers WHERE id = ?')
-      .get(posted.voucherId) as
-      | {
-          taxable_amount: number;
-          cgst_amount: number;
-          sgst_amount: number;
-          igst_amount: number;
-          grand_total: number;
-        }
-      | undefined;
+    const persistedVoucher = await db.queryOne<{
+      taxable_amount: number;
+      cgst_amount: number;
+      sgst_amount: number;
+      igst_amount: number;
+      grand_total: number;
+    }>('SELECT taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total FROM vouchers WHERE id = ?', [
+      posted.voucherId,
+    ]);
     const client = tallyClient ?? new TallyConnectorClient();
     const xml = generateTallyVoucherImportXML({
       voucherType: input.voucherType,
@@ -128,7 +126,7 @@ export async function confirmAndPostVoucherDraft(
 
     try {
       const pushRes = await client.pushVoucherXML(xml);
-      acknowledgeTallyVoucherPushes(db, [
+      await acknowledgeTallyVoucherPushes(db, [
         {
           voucherId: posted.voucherId,
           status: pushRes.ok ? 'synced' : pushRes.conflictDetected ? 'conflict' : 'failed',
@@ -144,7 +142,7 @@ export async function confirmAndPostVoucherDraft(
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to reach TallyPrime Port 9000';
-      acknowledgeTallyVoucherPushes(db, [
+      await acknowledgeTallyVoucherPushes(db, [
         {
           voucherId: posted.voucherId,
           status: 'failed',

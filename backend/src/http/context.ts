@@ -1,8 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
-import { getActiveCompany, type RoleName } from '../../../database/src/index.ts';
+import { getActiveCompany, type DbClient, type RoleName } from '../../../database/src/index.ts';
 import { TallyConnectorClient } from '../../../tally-connector/src/index.ts';
 import { buildCorsHeaders, type BackendConfig } from '../config/env.ts';
 import type { AuthTokenClaims } from '../security/auth.ts';
@@ -37,7 +36,7 @@ export interface RequestMeta {
 export const requestMetaMap = new WeakMap<http.IncomingMessage, RequestMeta>();
 
 export interface ApiRequestContext {
-  db: DatabaseSync;
+  db: DbClient;
   config: BackendConfig;
   tallyClient: TallyConnectorClient;
   rateLimiter?: RateLimiter;
@@ -49,7 +48,7 @@ export interface RouteContext {
   url: URL;
   method: string;
   pathname: string;
-  db: DatabaseSync;
+  db: DbClient;
   config: BackendConfig;
   tallyClient: TallyConnectorClient;
   requestId: string;
@@ -268,13 +267,13 @@ export function serveStaticFile(reqPath: string, res: http.ServerResponse, distD
   return true;
 }
 
-export function ensureActiveCompanyOrError(
-  db: DatabaseSync,
+export async function ensureActiveCompanyOrError(
+  db: DbClient,
   req: http.IncomingMessage,
   res: http.ServerResponse,
   config: BackendConfig
 ) {
-  const company = getActiveCompany(db);
+  const company = await getActiveCompany(db);
   if (!company) {
     sendJson(
       req,

@@ -1,8 +1,8 @@
-import type { DatabaseSync } from 'node:sqlite';
 import {
   calculateVoucherGst,
   getActiveCompany,
   recordAiAuditLog,
+  type DbClient,
   type LedgerGroup,
   type TaxRegime,
   type VoucherType,
@@ -26,19 +26,19 @@ import {
   type VoucherDraftProposal,
 } from './types.ts';
 
-function buildDoubleEntryPreview(
-  db: DatabaseSync,
+async function buildDoubleEntryPreview(
+  db: DbClient,
   companyId: number,
   voucherType: VoucherType,
   taxRegime: TaxRegime,
   resolvedPartyName: string,
   partyMatchedInDb: boolean,
   gstSummary: ReturnType<typeof calculateVoucherGst>
-): DoubleEntryRow[] {
+): Promise<DoubleEntryRow[]> {
   const rows: DoubleEntryRow[] = [];
 
   if (voucherType === 'Purchase') {
-    const purHead = lookupSupportingLedger(
+    const purHead = await lookupSupportingLedger(
       db,
       companyId,
       taxRegime === 'IGST' ? ['Interstate Purchases', 'Purchases'] : ['Raw Material Purchases', 'Local Purchases'],
@@ -60,7 +60,7 @@ function buildDoubleEntryPreview(
     ];
     for (const [label, amt] of taxEntries) {
       if (amt <= 0) continue;
-      const head = lookupSupportingLedger(db, companyId, [label], 'Tax/GST');
+      const head = await lookupSupportingLedger(db, companyId, [label], 'Tax/GST');
       rows.push({
         side: 'Dr',
         ledgerName: head.ledgerName,
@@ -90,7 +90,7 @@ function buildDoubleEntryPreview(
       ledgerGroup: 'Sundry Debtors',
       confidence: partyMatchedInDb ? 98 : 65,
     });
-    const salesHead = lookupSupportingLedger(
+    const salesHead = await lookupSupportingLedger(
       db,
       companyId,
       taxRegime === 'IGST' ? ['Interstate Sales', 'Sales'] : ['Local Sales', 'Sales'],
@@ -112,7 +112,7 @@ function buildDoubleEntryPreview(
     ];
     for (const [label, amt] of taxEntries) {
       if (amt <= 0) continue;
-      const head = lookupSupportingLedger(db, companyId, [label], 'Tax/GST');
+      const head = await lookupSupportingLedger(db, companyId, [label], 'Tax/GST');
       rows.push({
         side: 'Cr',
         ledgerName: head.ledgerName,
@@ -124,7 +124,7 @@ function buildDoubleEntryPreview(
       });
     }
   } else if (voucherType === 'Payment' || voucherType === 'Receipt') {
-    const bankHead = lookupSupportingLedger(db, companyId, ['Bank Account', 'Cash'], 'Cash/Bank');
+    const bankHead = await lookupSupportingLedger(db, companyId, ['Bank Account', 'Cash'], 'Cash/Bank');
     const isPayment = voucherType === 'Payment';
     rows.push({
       side: 'Dr',
@@ -154,8 +154,8 @@ function buildDoubleEntryPreview(
  * grounded in active database masters, with confidence scoring and validation warnings.
  * Never writes or pushes until explicitly reviewed and confirmed by the user.
  */
-export function draftVoucherAndLedgerProposal(
-  db: DatabaseSync,
+export async function draftVoucherAndLedgerProposal(
+  db: DbClient,
   input: {
     instruction: string;
     voucherType?: VoucherType;
@@ -164,9 +164,9 @@ export function draftVoucherAndLedgerProposal(
     partyName?: string;
     partyGstin?: string;
   }
-): VoucherDraftProposal {
+): Promise<VoucherDraftProposal> {
   const startedAt = Date.now();
-  const company = getActiveCompany(db);
+  const company = await getActiveCompany(db);
   if (!company) {
     throw new Error('No active company found in database. Configure or sync a company first.');
   }
@@ -203,9 +203,10 @@ export function draftVoucherAndLedgerProposal(
   ];
   const suggestedNewLedgers: SuggestedNewLedger[] = [];
 
-  const duplicateRow = db
-    .prepare('SELECT id, voucher_date FROM vouchers WHERE company_id = ? AND voucher_type = ? AND voucher_number = ? LIMIT 1')
-    .get(company.id, voucherType, voucherNumber) as { id: number; voucher_date: string } | undefined;
+  const duplicateRow = await db.queryOne<{ id: number; voucher_date: string }>(
+    'SELECT id, voucher_date FROM vouchers WHERE company_id = ? AND voucher_type = ? AND voucher_number = ? LIMIT 1',
+    [company.id, voucherType, voucherNumber]
+  );
   if (duplicateRow) {
     validationIssues.push({
       severity: 'error',
@@ -222,11 +223,16 @@ export function draftVoucherAndLedgerProposal(
   let matchedLedgerState = '';
 
   if (voucherType !== 'Stock Journal' && candidateParty) {
-    const matchedLedger = db
-      .prepare('SELECT * FROM ledgers WHERE company_id = ? AND LOWER(ledger_name) LIKE ? LIMIT 1')
-      .get(company.id, `%${candidateParty.toLowerCase()}%`) as
-      | { id: number; ledger_name: string; ledger_group: LedgerGroup; gstin: string; state_name: string }
-      | undefined;
+    const matchedLedger = await db.queryOne<{
+      id: number;
+      ledger_name: string;
+      ledger_group: LedgerGroup;
+      gstin: string;
+      state_name: string;
+    }>('SELECT * FROM ledgers WHERE company_id = ? AND LOWER(ledger_name) LIKE ? LIMIT 1', [
+      company.id,
+      `%${candidateParty.toLowerCase()}%`,
+    ]);
 
     if (matchedLedger) {
       partyMatchedInDb = true;
@@ -342,17 +348,15 @@ export function draftVoucherAndLedgerProposal(
     | undefined;
 
   if (skuMatch) {
-    matchedItem = db
-      .prepare(
-        `SELECT i.*, g.name as godown_name FROM inventory_items i LEFT JOIN godowns g ON g.id = i.primary_godown_id WHERE i.company_id = ? AND UPPER(i.sku) = ? LIMIT 1`
-      )
-      .get(company.id, skuMatch[0].toUpperCase()) as typeof matchedItem;
+    matchedItem = await db.queryOne<NonNullable<typeof matchedItem>>(
+      `SELECT i.*, g.name as godown_name FROM inventory_items i LEFT JOIN godowns g ON g.id = i.primary_godown_id WHERE i.company_id = ? AND UPPER(i.sku) = ? LIMIT 1`,
+      [company.id, skuMatch[0].toUpperCase()]
+    );
   } else if (voucherType === 'Sales' || voucherType === 'Purchase' || voucherType === 'Stock Journal') {
-    const allItems = db
-      .prepare(
-        `SELECT i.*, g.name as godown_name FROM inventory_items i LEFT JOIN godowns g ON g.id = i.primary_godown_id WHERE i.company_id = ?`
-      )
-      .all(company.id) as Array<NonNullable<typeof matchedItem>>;
+    const allItems = await db.queryAll<NonNullable<typeof matchedItem>>(
+      `SELECT i.*, g.name as godown_name FROM inventory_items i LEFT JOIN godowns g ON g.id = i.primary_godown_id WHERE i.company_id = ?`,
+      [company.id]
+    );
     const lowerInst = instruction.toLowerCase();
     matchedItem = allItems.find(
       (it) => lowerInst.includes(it.sku.toLowerCase()) || lowerInst.includes(it.item_name.toLowerCase())
@@ -361,9 +365,10 @@ export function draftVoucherAndLedgerProposal(
 
   const quantity = extractQuantity(instruction);
   const explicitRate = extractRate(instruction);
-  const godowns = db
-    .prepare('SELECT id, name FROM godowns WHERE company_id = ? ORDER BY is_primary DESC')
-    .all(company.id) as Array<{ id: number; name: string }>;
+  const godowns = await db.queryAll<{ id: number; name: string }>(
+    'SELECT id, name FROM godowns WHERE company_id = ? ORDER BY is_primary DESC',
+    [company.id]
+  );
 
   let sourceGodownName = '';
   let destinationGodownName = '';
@@ -545,7 +550,7 @@ export function draftVoucherAndLedgerProposal(
     });
   }
 
-  const doubleEntryPreview = buildDoubleEntryPreview(
+  const doubleEntryPreview = await buildDoubleEntryPreview(
     db,
     company.id,
     voucherType,
@@ -565,7 +570,7 @@ export function draftVoucherAndLedgerProposal(
   const warnings = validationIssues.filter((v) => v.severity !== 'info').map((v) => v.message);
 
   const executionMs = Math.max(1, Date.now() - startedAt);
-  recordAiAuditLog(db, {
+  await recordAiAuditLog(db, {
     companyId: company.id,
     module: 'ai_voucher_assistant',
     action: 'draft_voucher',

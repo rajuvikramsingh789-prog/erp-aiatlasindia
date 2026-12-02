@@ -1,10 +1,11 @@
 import { closeDatabase, openDatabase } from './index.ts';
 
-const handle = openDatabase();
+const handle = await openDatabase();
 console.log('[Database] Migrations checked:', {
-  dbPath: handle.dbPath,
+  dialect: handle.dialect,
+  target: handle.dialect === 'postgres' ? 'DATABASE_URL (PostgreSQL)' : handle.dbPath,
   applied: handle.migrations.applied,
   alreadyApplied: handle.migrations.skipped,
 });
-handle.db.close();
-closeDatabase();
+await handle.db.close();
+await closeDatabase();

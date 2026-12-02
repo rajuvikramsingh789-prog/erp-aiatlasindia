@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from './dbClient.ts';
 import { calculateVoucherGst, resolveIndianGstRegime, type TaxRegime, type VoucherItemInput } from './gst.ts';
 
 export type RoleName = 'Admin' | 'Accountant' | 'Inventory Manager';
@@ -65,21 +65,19 @@ export function slugifyCode(value: string, fallback = 'DEFAULT'): string {
   return clean || fallback;
 }
 
-export function getActiveCompany(db: DatabaseSync): CompanyRow | null {
-  const row = db
-    .prepare('SELECT * FROM companies WHERE is_active = 1 ORDER BY id ASC LIMIT 1')
-    .get() as unknown as CompanyRow | undefined;
+export async function getActiveCompany(db: DbClient): Promise<CompanyRow | null> {
+  const row = await db.queryOne<CompanyRow>('SELECT * FROM companies WHERE is_active = 1 ORDER BY id ASC LIMIT 1');
   return row ?? null;
 }
 
-export function getCompanyByCode(db: DatabaseSync, companyCode: string): CompanyRow | null {
-  const row = db
-    .prepare('SELECT * FROM companies WHERE company_code = ? LIMIT 1')
-    .get(slugifyCode(companyCode)) as unknown as CompanyRow | undefined;
+export async function getCompanyByCode(db: DbClient, companyCode: string): Promise<CompanyRow | null> {
+  const row = await db.queryOne<CompanyRow>('SELECT * FROM companies WHERE company_code = ? LIMIT 1', [
+    slugifyCode(companyCode),
+  ]);
   return row ?? null;
 }
 
-export function upsertCompany(db: DatabaseSync, input: CompanyInput): CompanyRow {
+export async function upsertCompany(db: DbClient, input: CompanyInput): Promise<CompanyRow> {
   if (!input.name?.trim()) {
     throw new Error('Company name is required');
   }
@@ -88,7 +86,8 @@ export function upsertCompany(db: DatabaseSync, input: CompanyInput): CompanyRow
   const pan = (input.pan || (gstin.length >= 12 ? gstin.slice(2, 12) : '')).trim().toUpperCase();
   const stateCode = (input.stateCode || (gstin.length >= 2 ? gstin.slice(0, 2) : '')).trim();
 
-  db.prepare(`
+  await db.execute(
+    `
     INSERT INTO companies (
       company_code, name, gstin, pan, address, city, state_name, state_code,
       financial_year_start, books_beginning_from, bank_name, bank_account_no,
@@ -112,57 +111,50 @@ export function upsertCompany(db: DatabaseSync, input: CompanyInput): CompanyRow
       tally_version = CASE WHEN excluded.tally_version != '' THEN excluded.tally_version ELSE companies.tally_version END,
       allow_negative_stock = COALESCE(?, companies.allow_negative_stock),
       updated_at = datetime('now')
-  `).run(
-    companyCode,
-    input.name.trim(),
-    gstin,
-    pan,
-    (input.address || '').trim(),
-    (input.city || '').trim(),
-    (input.stateName || '').trim(),
-    stateCode,
-    (input.financialYearStart || '').trim(),
-    (input.booksBeginningFrom || '').trim(),
-    (input.bankName || '').trim(),
-    (input.bankAccountNo || '').trim(),
-    (input.bankIfsc || '').trim().toUpperCase(),
-    (input.upiId || '').trim(),
-    (input.tallyCompanyGuid || '').trim(),
-    (input.tallyVersion || '').trim(),
-    input.allowNegativeStock ? 1 : 0,
-    input.allowNegativeStock === undefined ? null : input.allowNegativeStock ? 1 : 0
+  `,
+    [
+      companyCode,
+      input.name.trim(),
+      gstin,
+      pan,
+      (input.address || '').trim(),
+      (input.city || '').trim(),
+      (input.stateName || '').trim(),
+      stateCode,
+      (input.financialYearStart || '').trim(),
+      (input.booksBeginningFrom || '').trim(),
+      (input.bankName || '').trim(),
+      (input.bankAccountNo || '').trim(),
+      (input.bankIfsc || '').trim().toUpperCase(),
+      (input.upiId || '').trim(),
+      (input.tallyCompanyGuid || '').trim(),
+      (input.tallyVersion || '').trim(),
+      input.allowNegativeStock ? 1 : 0,
+      input.allowNegativeStock === undefined ? null : input.allowNegativeStock ? 1 : 0,
+    ]
   );
 
-  return getCompanyByCode(db, companyCode)!;
+  return (await getCompanyByCode(db, companyCode))!;
 }
 
-export function setActiveCompany(db: DatabaseSync, companyId: number): CompanyRow {
-  const existing = db.prepare('SELECT id FROM companies WHERE id = ?').get(companyId) as
-    | { id: number }
-    | undefined;
+export async function setActiveCompany(db: DbClient, companyId: number): Promise<CompanyRow> {
+  const existing = await db.queryOne<{ id: number }>('SELECT id FROM companies WHERE id = ?', [companyId]);
   if (!existing) {
     throw new Error(`Company not found for id: ${companyId}`);
   }
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    db.prepare('UPDATE companies SET is_active = 0').run();
-    db.prepare("UPDATE companies SET is_active = 1, updated_at = datetime('now') WHERE id = ?").run(companyId);
-    db.exec('COMMIT;');
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
-  }
-  return db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as CompanyRow;
+  await db.transaction(async (tx) => {
+    await tx.execute('UPDATE companies SET is_active = 0');
+    await tx.execute("UPDATE companies SET is_active = 1, updated_at = datetime('now') WHERE id = ?", [companyId]);
+  });
+  return (await db.queryOne<CompanyRow>('SELECT * FROM companies WHERE id = ?', [companyId]))!;
 }
 
-export function updateCompanyById(
-  db: DatabaseSync,
+export async function updateCompanyById(
+  db: DbClient,
   companyId: number,
   input: Partial<CompanyInput>
-): CompanyRow {
-  const existing = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as
-    | CompanyRow
-    | undefined;
+): Promise<CompanyRow> {
+  const existing = await db.queryOne<CompanyRow>('SELECT * FROM companies WHERE id = ?', [companyId]);
   if (!existing) {
     throw new Error(`Company not found for id: ${companyId}`);
   }
@@ -170,7 +162,8 @@ export function updateCompanyById(
   const pan = input.pan !== undefined ? input.pan.trim().toUpperCase() : gstin.length >= 12 ? gstin.slice(2, 12) : existing.pan;
   const stateCode = input.stateCode !== undefined ? input.stateCode.trim() : gstin.length >= 2 ? gstin.slice(0, 2) : existing.state_code;
 
-  db.prepare(`
+  await db.execute(
+    `
     UPDATE companies SET
       name = ?,
       gstin = ?,
@@ -187,24 +180,26 @@ export function updateCompanyById(
       allow_negative_stock = ?,
       updated_at = datetime('now')
     WHERE id = ?
-  `).run(
-    input.name?.trim() || existing.name,
-    gstin,
-    pan,
-    input.address !== undefined ? input.address.trim() : existing.address,
-    input.city !== undefined ? input.city.trim() : existing.city,
-    input.stateName !== undefined ? input.stateName.trim() : existing.state_name,
-    stateCode,
-    input.bankName !== undefined ? input.bankName.trim() : existing.bank_name,
-    input.bankAccountNo !== undefined ? input.bankAccountNo.trim() : existing.bank_account_no,
-    input.bankIfsc !== undefined ? input.bankIfsc.trim().toUpperCase() : existing.bank_ifsc,
-    input.upiId !== undefined ? input.upiId.trim() : existing.upi_id,
-    input.tallyVersion !== undefined ? input.tallyVersion.trim() : existing.tally_version,
-    input.allowNegativeStock !== undefined ? (input.allowNegativeStock ? 1 : 0) : existing.allow_negative_stock,
-    companyId
+  `,
+    [
+      input.name?.trim() || existing.name,
+      gstin,
+      pan,
+      input.address !== undefined ? input.address.trim() : existing.address,
+      input.city !== undefined ? input.city.trim() : existing.city,
+      input.stateName !== undefined ? input.stateName.trim() : existing.state_name,
+      stateCode,
+      input.bankName !== undefined ? input.bankName.trim() : existing.bank_name,
+      input.bankAccountNo !== undefined ? input.bankAccountNo.trim() : existing.bank_account_no,
+      input.bankIfsc !== undefined ? input.bankIfsc.trim().toUpperCase() : existing.bank_ifsc,
+      input.upiId !== undefined ? input.upiId.trim() : existing.upi_id,
+      input.tallyVersion !== undefined ? input.tallyVersion.trim() : existing.tally_version,
+      input.allowNegativeStock !== undefined ? (input.allowNegativeStock ? 1 : 0) : existing.allow_negative_stock,
+      companyId,
+    ]
   );
 
-  return db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as unknown as CompanyRow;
+  return (await db.queryOne<CompanyRow>('SELECT * FROM companies WHERE id = ?', [companyId]))!;
 }
 
 export interface UserInput {
@@ -216,15 +211,14 @@ export interface UserInput {
   passwordHash?: string;
 }
 
-export function upsertUser(db: DatabaseSync, input: UserInput) {
-  const role = db.prepare('SELECT id FROM roles WHERE name = ?').get(input.roleName) as
-    | { id: number }
-    | undefined;
+export async function upsertUser(db: DbClient, input: UserInput) {
+  const role = await db.queryOne<{ id: number }>('SELECT id FROM roles WHERE name = ?', [input.roleName]);
   if (!role) {
     throw new Error(`Invalid role: ${input.roleName}`);
   }
   const email = input.email.trim().toLowerCase();
-  db.prepare(`
+  await db.execute(
+    `
     INSERT INTO users (company_id, role_id, full_name, email, phone, password_hash, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
     ON CONFLICT(email) DO UPDATE SET
@@ -237,20 +231,21 @@ export function upsertUser(db: DatabaseSync, input: UserInput) {
         ELSE users.password_hash
       END,
       updated_at = datetime('now')
-  `).run(
-    input.companyId,
-    role.id,
-    input.fullName.trim(),
-    email,
-    (input.phone || '').trim(),
-    input.passwordHash || ''
+  `,
+    [
+      input.companyId,
+      role.id,
+      input.fullName.trim(),
+      email,
+      (input.phone || '').trim(),
+      input.passwordHash || '',
+    ]
   );
 
-  return db
-    .prepare(
-      `SELECT u.id, u.company_id, u.role_id, u.full_name, u.email, u.phone, u.is_active, u.created_at, u.updated_at, r.name as role_name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.email = ?`
-    )
-    .get(email);
+  return await db.queryOne(
+    'SELECT u.id, u.company_id, u.role_id, u.full_name, u.email, u.phone, u.is_active, u.created_at, u.updated_at, r.name as role_name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.email = ?',
+    [email]
+  );
 }
 
 export interface LedgerInput {
@@ -276,11 +271,12 @@ export interface LedgerInput {
   tallyGuid?: string;
 }
 
-export function upsertLedger(db: DatabaseSync, input: LedgerInput): { id: number } {
+export async function upsertLedger(db: DbClient, input: LedgerInput): Promise<{ id: number }> {
   const ledgerName = input.ledgerName.trim();
   if (!ledgerName) throw new Error('ledgerName is required');
 
-  db.prepare(`
+  await db.execute(
+    `
     INSERT INTO ledgers (
       company_id, ledger_name, ledger_group, gstin, state_name, city,
       contact_person, phone, email, credit_limit, credit_days,
@@ -307,32 +303,35 @@ export function upsertLedger(db: DatabaseSync, input: LedgerInput): { id: number
       status = excluded.status,
       tally_guid = CASE WHEN excluded.tally_guid != '' THEN excluded.tally_guid ELSE ledgers.tally_guid END,
       updated_at = datetime('now')
-  `).run(
-    input.companyId,
-    ledgerName,
-    input.ledgerGroup,
-    (input.gstin || '').trim().toUpperCase(),
-    (input.stateName || '').trim(),
-    (input.city || '').trim(),
-    (input.contactPerson || '').trim(),
-    (input.phone || '').trim(),
-    (input.email || '').trim().toLowerCase(),
-    Number(input.creditLimit || 0),
-    Number(input.creditDays ?? 30),
-    Number(input.openingBalance || 0),
-    input.openingBalanceType || 'Dr',
-    Number(input.currentBalance ?? input.openingBalance ?? 0),
-    Number(input.overdueAmount || 0),
-    (input.oldestBillRef || '').trim(),
-    (input.oldestBillDate || '').trim(),
-    Number(input.daysOverdue || 0),
-    (input.status || 'Active').trim(),
-    (input.tallyGuid || '').trim()
+  `,
+    [
+      input.companyId,
+      ledgerName,
+      input.ledgerGroup,
+      (input.gstin || '').trim().toUpperCase(),
+      (input.stateName || '').trim(),
+      (input.city || '').trim(),
+      (input.contactPerson || '').trim(),
+      (input.phone || '').trim(),
+      (input.email || '').trim().toLowerCase(),
+      Number(input.creditLimit || 0),
+      Number(input.creditDays ?? 30),
+      Number(input.openingBalance || 0),
+      input.openingBalanceType || 'Dr',
+      Number(input.currentBalance ?? input.openingBalance ?? 0),
+      Number(input.overdueAmount || 0),
+      (input.oldestBillRef || '').trim(),
+      (input.oldestBillDate || '').trim(),
+      Number(input.daysOverdue || 0),
+      (input.status || 'Active').trim(),
+      (input.tallyGuid || '').trim(),
+    ]
   );
 
-  return db
-    .prepare('SELECT id FROM ledgers WHERE company_id = ? AND ledger_name = ?')
-    .get(input.companyId, ledgerName) as { id: number };
+  return (await db.queryOne<{ id: number }>(
+    'SELECT id FROM ledgers WHERE company_id = ? AND ledger_name = ?',
+    [input.companyId, ledgerName]
+  ))!;
 }
 
 export interface GodownInput {
@@ -346,12 +345,13 @@ export interface GodownInput {
   tallyGuid?: string;
 }
 
-export function upsertGodown(db: DatabaseSync, input: GodownInput): { id: number } {
+export async function upsertGodown(db: DbClient, input: GodownInput): Promise<{ id: number }> {
   const name = input.name.trim();
   if (!name) throw new Error('Godown name is required');
   const godownCode = slugifyCode(input.godownCode || name, 'MAIN');
 
-  db.prepare(`
+  await db.execute(
+    `
     INSERT INTO godowns (company_id, godown_code, name, address, city, state_name, is_primary, tally_guid)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(company_id, name) DO UPDATE SET
@@ -360,20 +360,23 @@ export function upsertGodown(db: DatabaseSync, input: GodownInput): { id: number
       state_name = CASE WHEN excluded.state_name != '' THEN excluded.state_name ELSE godowns.state_name END,
       is_primary = excluded.is_primary,
       tally_guid = CASE WHEN excluded.tally_guid != '' THEN excluded.tally_guid ELSE godowns.tally_guid END
-  `).run(
-    input.companyId,
-    godownCode,
-    name,
-    (input.address || '').trim(),
-    (input.city || '').trim(),
-    (input.stateName || '').trim(),
-    input.isPrimary ? 1 : 0,
-    (input.tallyGuid || '').trim()
+  `,
+    [
+      input.companyId,
+      godownCode,
+      name,
+      (input.address || '').trim(),
+      (input.city || '').trim(),
+      (input.stateName || '').trim(),
+      input.isPrimary ? 1 : 0,
+      (input.tallyGuid || '').trim(),
+    ]
   );
 
-  return db
-    .prepare('SELECT id FROM godowns WHERE company_id = ? AND name = ?')
-    .get(input.companyId, name) as { id: number };
+  return (await db.queryOne<{ id: number }>('SELECT id FROM godowns WHERE company_id = ? AND name = ?', [
+    input.companyId,
+    name,
+  ]))!;
 }
 
 export interface InventoryItemInput {
@@ -403,7 +406,7 @@ export interface InventoryItemInput {
   tallyGuid?: string;
 }
 
-export function upsertInventoryItem(db: DatabaseSync, input: InventoryItemInput): { id: number } {
+export async function upsertInventoryItem(db: DbClient, input: InventoryItemInput): Promise<{ id: number }> {
   const sku = input.sku.trim().toUpperCase();
   const itemName = input.itemName.trim();
   if (!sku || !itemName) throw new Error('sku and itemName are required');
@@ -415,23 +418,25 @@ export function upsertInventoryItem(db: DatabaseSync, input: InventoryItemInput)
 
   let godownId: number | null = null;
   if (input.godownName?.trim()) {
-    godownId = upsertGodown(db, {
-      companyId: input.companyId,
-      name: input.godownName.trim(),
-    }).id;
+    godownId = (
+      await upsertGodown(db, {
+        companyId: input.companyId,
+        name: input.godownName.trim(),
+      })
+    ).id;
   }
 
-  const existing = db
-    .prepare('SELECT id, opening_stock FROM inventory_items WHERE company_id = ? AND sku = ?')
-    .get(input.companyId, sku) as { id: number; opening_stock: number } | undefined;
-
-  const openingStock = Number(
-    input.openingStock ?? input.currentStock ?? existing?.opening_stock ?? 0
+  const existing = await db.queryOne<{ id: number; opening_stock: number }>(
+    'SELECT id, opening_stock FROM inventory_items WHERE company_id = ? AND sku = ?',
+    [input.companyId, sku]
   );
+
+  const openingStock = Number(input.openingStock ?? input.currentStock ?? existing?.opening_stock ?? 0);
   const hasExplicitCurrentStock = input.currentStock !== undefined;
   const initialCurrentStock = Number(input.currentStock ?? openingStock);
 
-  db.prepare(`
+  await db.execute(
+    `
     INSERT INTO inventory_items (
       company_id, sku, item_name, category, hsn_sac, uom, tax_rate,
       unit_cost, selling_price, reorder_level, safety_stock, lead_time_days,
@@ -462,39 +467,42 @@ export function upsertInventoryItem(db: DatabaseSync, input: InventoryItemInput)
       q4_units = excluded.q4_units,
       tally_guid = CASE WHEN excluded.tally_guid != '' THEN excluded.tally_guid ELSE inventory_items.tally_guid END,
       updated_at = datetime('now')
-  `).run(
-    input.companyId,
-    sku,
-    itemName,
-    (input.category || 'General').trim(),
-    (input.hsnSac || '').trim(),
-    (input.uom || 'PCS').trim().toUpperCase(),
-    taxRate,
-    Number(input.unitCost || 0),
-    Number(input.sellingPrice || 0),
-    Number(input.reorderLevel || 0),
-    Number(input.safetyStock || 0),
-    Number(input.leadTimeDays ?? 7),
-    openingStock,
-    initialCurrentStock,
-    Number(input.monthlyVelocity || 0),
-    godownId,
-    (input.storageBin || '').trim(),
-    Number(input.q3Revenue || 0),
-    Number(input.q4Revenue || 0),
-    Number(input.q3Cogs || 0),
-    Number(input.q4Cogs || 0),
-    Number(input.q3Units || 0),
-    Number(input.q4Units || 0),
-    (input.tallyGuid || '').trim()
+  `,
+    [
+      input.companyId,
+      sku,
+      itemName,
+      (input.category || 'General').trim(),
+      (input.hsnSac || '').trim(),
+      (input.uom || 'PCS').trim().toUpperCase(),
+      taxRate,
+      Number(input.unitCost || 0),
+      Number(input.sellingPrice || 0),
+      Number(input.reorderLevel || 0),
+      Number(input.safetyStock || 0),
+      Number(input.leadTimeDays ?? 7),
+      openingStock,
+      initialCurrentStock,
+      Number(input.monthlyVelocity || 0),
+      godownId,
+      (input.storageBin || '').trim(),
+      Number(input.q3Revenue || 0),
+      Number(input.q4Revenue || 0),
+      Number(input.q3Cogs || 0),
+      Number(input.q4Cogs || 0),
+      Number(input.q3Units || 0),
+      Number(input.q4Units || 0),
+      (input.tallyGuid || '').trim(),
+    ]
   );
 
-  const saved = db
-    .prepare('SELECT id FROM inventory_items WHERE company_id = ? AND sku = ?')
-    .get(input.companyId, sku) as { id: number };
+  const saved = (await db.queryOne<{ id: number }>(
+    'SELECT id FROM inventory_items WHERE company_id = ? AND sku = ?',
+    [input.companyId, sku]
+  ))!;
 
   if (existing && !hasExplicitCurrentStock) {
-    recalculateItemStockFromMovements(db, input.companyId, saved.id);
+    await recalculateItemStockFromMovements(db, input.companyId, saved.id);
   }
 
   return saved;
@@ -511,14 +519,23 @@ export interface StockLedgerBalanceSummary {
   reconciledStock: number;
 }
 
-export function computeStockLedgerBalance(db: DatabaseSync, itemId: number): StockLedgerBalanceSummary | null {
-  const item = db
-    .prepare('SELECT id, sku, opening_stock FROM inventory_items WHERE id = ?')
-    .get(itemId) as { id: number; sku: string; opening_stock: number } | undefined;
+export async function computeStockLedgerBalance(
+  db: DbClient,
+  itemId: number
+): Promise<StockLedgerBalanceSummary | null> {
+  const item = await db.queryOne<{ id: number; sku: string; opening_stock: number }>(
+    'SELECT id, sku, opening_stock FROM inventory_items WHERE id = ?',
+    [itemId]
+  );
   if (!item) return null;
 
-  const agg = db
-    .prepare(`
+  const agg = (await db.queryOne<{
+    total_in: number;
+    total_out: number;
+    total_adj: number;
+    transfer_vol: number;
+  }>(
+    `
       SELECT
         COALESCE(SUM(CASE WHEN movement_type = 'IN' THEN quantity ELSE 0 END), 0) as total_in,
         COALESCE(SUM(CASE WHEN movement_type = 'OUT' THEN quantity ELSE 0 END), 0) as total_out,
@@ -526,13 +543,9 @@ export function computeStockLedgerBalance(db: DatabaseSync, itemId: number): Sto
         COALESCE(SUM(CASE WHEN movement_type = 'TRANSFER' THEN quantity ELSE 0 END), 0) as transfer_vol
       FROM stock_movements
       WHERE item_id = ?
-    `)
-    .get(itemId) as {
-    total_in: number;
-    total_out: number;
-    total_adj: number;
-    transfer_vol: number;
-  };
+    `,
+    [itemId]
+  ))!;
 
   const reconciledStock =
     Math.round(
@@ -556,20 +569,21 @@ export function computeStockLedgerBalance(db: DatabaseSync, itemId: number): Sto
   };
 }
 
-export function recalculateItemStockFromMovements(
-  db: DatabaseSync,
+export async function recalculateItemStockFromMovements(
+  db: DbClient,
   companyId: number,
   itemId: number,
   options?: { allowNegativeStock?: boolean }
-): number {
-  const balance = computeStockLedgerBalance(db, itemId);
+): Promise<number> {
+  const balance = await computeStockLedgerBalance(db, itemId);
   if (!balance) {
     throw new Error(`Inventory item not found: ${itemId}`);
   }
 
-  const companyPolicy = db
-    .prepare('SELECT allow_negative_stock FROM companies WHERE id = ?')
-    .get(companyId) as { allow_negative_stock: number } | undefined;
+  const companyPolicy = await db.queryOne<{ allow_negative_stock: number }>(
+    'SELECT allow_negative_stock FROM companies WHERE id = ?',
+    [companyId]
+  );
   const negativeAllowed =
     options?.allowNegativeStock === true ||
     (options?.allowNegativeStock === undefined && companyPolicy?.allow_negative_stock === 1);
@@ -580,10 +594,10 @@ export function recalculateItemStockFromMovements(
     );
   }
 
-  db.prepare(`UPDATE inventory_items SET current_stock = ?, updated_at = datetime('now') WHERE id = ?`).run(
+  await db.execute(`UPDATE inventory_items SET current_stock = ?, updated_at = datetime('now') WHERE id = ?`, [
     balance.reconciledStock,
-    itemId
-  );
+    itemId,
+  ]);
   return balance.reconciledStock;
 }
 
@@ -603,14 +617,15 @@ export interface StockMovementInput {
   allowNegativeStock?: boolean;
 }
 
-export function recordStockMovement(
-  db: DatabaseSync,
+export async function recordStockMovement(
+  db: DbClient,
   input: StockMovementInput
-): { movementId: number; newStock: number } {
+): Promise<{ movementId: number; newStock: number }> {
   const sku = input.sku.trim().toUpperCase();
-  const item = db
-    .prepare('SELECT id, current_stock FROM inventory_items WHERE company_id = ? AND sku = ?')
-    .get(input.companyId, sku) as { id: number; current_stock: number } | undefined;
+  const item = await db.queryOne<{ id: number; current_stock: number }>(
+    'SELECT id, current_stock FROM inventory_items WHERE company_id = ? AND sku = ?',
+    [input.companyId, sku]
+  );
 
   if (!item) {
     throw new Error(`Inventory item not found for SKU: ${sku}`);
@@ -624,24 +639,24 @@ export function recordStockMovement(
     throw new Error(`Quantity for movement type ${input.movementType} must be positive`);
   }
 
-  const companyPolicy = db
-    .prepare('SELECT allow_negative_stock FROM companies WHERE id = ?')
-    .get(input.companyId) as { allow_negative_stock: number } | undefined;
+  const companyPolicy = await db.queryOne<{ allow_negative_stock: number }>(
+    'SELECT allow_negative_stock FROM companies WHERE id = ?',
+    [input.companyId]
+  );
   const negativeAllowed =
     input.allowNegativeStock === true || (input.allowNegativeStock === undefined && companyPolicy?.allow_negative_stock === 1);
 
   const sourceGodownId = input.sourceGodownName?.trim()
-    ? upsertGodown(db, { companyId: input.companyId, name: input.sourceGodownName.trim() }).id
+    ? (await upsertGodown(db, { companyId: input.companyId, name: input.sourceGodownName.trim() })).id
     : null;
   const destinationGodownId = input.destinationGodownName?.trim()
-    ? upsertGodown(db, { companyId: input.companyId, name: input.destinationGodownName.trim() }).id
+    ? (await upsertGodown(db, { companyId: input.companyId, name: input.destinationGodownName.trim() })).id
     : null;
 
   let stockDelta = 0;
   if (input.movementType === 'IN') stockDelta = qty;
   else if (input.movementType === 'OUT') stockDelta = -qty;
   else if (input.movementType === 'ADJUSTMENT') stockDelta = qty;
-  // TRANSFER moves stock between godowns without altering company-wide total stock
 
   const newStock = item.current_stock + stockDelta;
   if (newStock < 0 && !negativeAllowed) {
@@ -651,15 +666,15 @@ export function recordStockMovement(
   }
 
   const movedAt = input.movedAt?.trim() || new Date().toISOString();
-  const insertResult = db
-    .prepare(`
+  const movementId = await db.insertReturningId(
+    `
       INSERT INTO stock_movements (
         company_id, item_id, movement_type, quantity, unit_rate,
         source_godown_id, destination_godown_id, reference_type, reference_id,
         narration, moved_at, created_by_user_id
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(
+    `,
+    [
       input.companyId,
       item.id,
       input.movementType,
@@ -671,17 +686,18 @@ export function recordStockMovement(
       (input.referenceId || '').trim(),
       (input.narration || '').trim(),
       movedAt,
-      input.createdByUserId ?? null
-    );
+      input.createdByUserId ?? null,
+    ]
+  );
 
   if (stockDelta !== 0) {
-    db.prepare(`UPDATE inventory_items SET current_stock = ?, updated_at = datetime('now') WHERE id = ?`).run(
+    await db.execute(`UPDATE inventory_items SET current_stock = ?, updated_at = datetime('now') WHERE id = ?`, [
       newStock,
-      item.id
-    );
+      item.id,
+    ]);
   }
 
-  return { movementId: Number(insertResult.lastInsertRowid), newStock };
+  return { movementId, newStock };
 }
 
 export interface VoucherInput {
@@ -710,18 +726,19 @@ export interface VoucherInput {
   grandTotal?: number;
 }
 
-export function upsertVoucherWithItems(
-  db: DatabaseSync,
+export async function upsertVoucherWithItems(
+  db: DbClient,
   input: VoucherInput
-): { voucherId: number; grandTotal: number; totalTaxAmount: number } {
+): Promise<{ voucherId: number; grandTotal: number; totalTaxAmount: number }> {
   const voucherNumber = input.voucherNumber.trim();
   if (!voucherNumber || !input.voucherDate?.trim()) {
     throw new Error('voucherNumber and voucherDate are required');
   }
 
-  const companyRow = db
-    .prepare('SELECT state_code, state_name, gstin FROM companies WHERE id = ?')
-    .get(input.companyId) as { state_code: string; state_name: string; gstin: string } | undefined;
+  const companyRow = await db.queryOne<{ state_code: string; state_name: string; gstin: string }>(
+    'SELECT state_code, state_name, gstin FROM companies WHERE id = ?',
+    [input.companyId]
+  );
 
   const taxRegime: TaxRegime =
     input.voucherType === 'Payment' || input.voucherType === 'Receipt' || input.voucherType === 'Stock Journal'
@@ -757,22 +774,26 @@ export function upsertVoucherWithItems(
 
   let partyLedgerId: number | null = null;
   if (input.partyName?.trim()) {
-    const existingLedger = db
-      .prepare('SELECT id FROM ledgers WHERE company_id = ? AND ledger_name = ?')
-      .get(input.companyId, input.partyName.trim()) as { id: number } | undefined;
+    const existingLedger = await db.queryOne<{ id: number }>(
+      'SELECT id FROM ledgers WHERE company_id = ? AND ledger_name = ?',
+      [input.companyId, input.partyName.trim()]
+    );
     if (existingLedger) {
       partyLedgerId = existingLedger.id;
     } else if (input.voucherType === 'Purchase' || input.voucherType === 'Sales') {
-      partyLedgerId = upsertLedger(db, {
-        companyId: input.companyId,
-        ledgerName: input.partyName.trim(),
-        ledgerGroup: input.voucherType === 'Purchase' ? 'Sundry Creditors' : 'Sundry Debtors',
-        gstin: input.partyGstin,
-      }).id;
+      partyLedgerId = (
+        await upsertLedger(db, {
+          companyId: input.companyId,
+          ledgerName: input.partyName.trim(),
+          ledgerGroup: input.voucherType === 'Purchase' ? 'Sundry Creditors' : 'Sundry Debtors',
+          gstin: input.partyGstin,
+        })
+      ).id;
     }
   }
 
-  db.prepare(`
+  await db.execute(
+    `
     INSERT INTO vouchers (
       company_id, voucher_type, voucher_number, voucher_date, reference_number,
       party_ledger_id, party_name, party_gstin, place_of_supply, tax_regime,
@@ -802,66 +823,72 @@ export function upsertVoucherWithItems(
       tally_voucher_guid = CASE WHEN excluded.tally_voucher_guid != '' THEN excluded.tally_voucher_guid ELSE vouchers.tally_voucher_guid END,
       tally_sync_status = excluded.tally_sync_status,
       updated_at = datetime('now')
-  `).run(
-    input.companyId,
-    input.voucherType,
-    voucherNumber,
-    input.voucherDate.trim(),
-    (input.referenceNumber || '').trim(),
-    partyLedgerId,
-    (input.partyName || '').trim(),
-    (input.partyGstin || '').trim().toUpperCase(),
-    (input.placeOfSupply || '').trim(),
-    taxRegime,
-    computed.taxableAmount,
-    computed.cgstAmount,
-    computed.sgstAmount,
-    computed.igstAmount,
-    computed.totalTaxAmount,
-    Number(input.roundOff || 0),
-    computed.grandTotal,
-    (input.paymentTerms || '').trim(),
-    (input.narration || '').trim(),
-    (input.gstr2bStatus || 'Pending').trim(),
-    (input.gstr2bAction || '').trim(),
-    (input.tallyVoucherGuid || '').trim(),
-    input.tallySyncStatus || 'Pending',
-    input.createdByUserId ?? null
+  `,
+    [
+      input.companyId,
+      input.voucherType,
+      voucherNumber,
+      input.voucherDate.trim(),
+      (input.referenceNumber || '').trim(),
+      partyLedgerId,
+      (input.partyName || '').trim(),
+      (input.partyGstin || '').trim().toUpperCase(),
+      (input.placeOfSupply || '').trim(),
+      taxRegime,
+      computed.taxableAmount,
+      computed.cgstAmount,
+      computed.sgstAmount,
+      computed.igstAmount,
+      computed.totalTaxAmount,
+      Number(input.roundOff || 0),
+      computed.grandTotal,
+      (input.paymentTerms || '').trim(),
+      (input.narration || '').trim(),
+      (input.gstr2bStatus || 'Pending').trim(),
+      (input.gstr2bAction || '').trim(),
+      (input.tallyVoucherGuid || '').trim(),
+      input.tallySyncStatus || 'Pending',
+      input.createdByUserId ?? null,
+    ]
   );
 
-  const voucherRow = db
-    .prepare('SELECT id FROM vouchers WHERE company_id = ? AND voucher_type = ? AND voucher_number = ?')
-    .get(input.companyId, input.voucherType, voucherNumber) as { id: number };
+  const voucherRow = (await db.queryOne<{ id: number }>(
+    'SELECT id FROM vouchers WHERE company_id = ? AND voucher_type = ? AND voucher_number = ?',
+    [input.companyId, input.voucherType, voucherNumber]
+  ))!;
 
   if (computed.items.length > 0) {
-    db.prepare('DELETE FROM voucher_items WHERE voucher_id = ?').run(voucherRow.id);
+    await db.execute('DELETE FROM voucher_items WHERE voucher_id = ?', [voucherRow.id]);
 
-    const insertItem = db.prepare(`
+    const insertSql = `
       INSERT INTO voucher_items (
         voucher_id, line_no, item_id, ledger_id, godown_id, description, sku, hsn_sac,
         quantity, uom, rate, discount_amount, taxable_value, gst_rate,
         cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, line_total
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    `;
 
     for (const item of computed.items) {
       const invRow = item.sku
-        ? (db
-            .prepare('SELECT id FROM inventory_items WHERE company_id = ? AND sku = ?')
-            .get(input.companyId, item.sku) as { id: number } | undefined)
+        ? await db.queryOne<{ id: number }>('SELECT id FROM inventory_items WHERE company_id = ? AND sku = ?', [
+            input.companyId,
+            item.sku,
+          ])
         : undefined;
       const godownRow = item.godownName
-        ? (db
-            .prepare('SELECT id FROM godowns WHERE company_id = ? AND name = ?')
-            .get(input.companyId, item.godownName) as { id: number } | undefined)
+        ? await db.queryOne<{ id: number }>('SELECT id FROM godowns WHERE company_id = ? AND name = ?', [
+            input.companyId,
+            item.godownName,
+          ])
         : undefined;
       const ledgerRow = item.ledgerName
-        ? (db
-            .prepare('SELECT id FROM ledgers WHERE company_id = ? AND ledger_name = ?')
-            .get(input.companyId, item.ledgerName) as { id: number } | undefined)
+        ? await db.queryOne<{ id: number }>('SELECT id FROM ledgers WHERE company_id = ? AND ledger_name = ?', [
+            input.companyId,
+            item.ledgerName,
+          ])
         : undefined;
 
-      insertItem.run(
+      await db.execute(insertSql, [
         voucherRow.id,
         item.lineNo,
         invRow?.id ?? null,
@@ -882,8 +909,8 @@ export function upsertVoucherWithItems(
         item.sgstAmount,
         item.igstRate,
         item.igstAmount,
-        item.lineTotal
-      );
+        item.lineTotal,
+      ]);
     }
   }
 
@@ -923,29 +950,30 @@ export interface VoucherPostingResult {
  * atomic SQLite transaction, updating voucher_items, stock_movements, inventory_items,
  * ledgers.current_balance, and ai_audit_logs. Rolls back completely on policy violation.
  */
-export function postVoucherTransaction(
-  db: DatabaseSync,
+export async function postVoucherTransaction(
+  db: DbClient,
   input: VoucherPostingInput
-): VoucherPostingResult {
+): Promise<VoucherPostingResult> {
   const voucherNumber = input.voucherNumber.trim();
   if (!voucherNumber || !input.voucherDate?.trim()) {
     throw new Error('voucherNumber and voucherDate are required');
   }
 
-  db.exec('BEGIN IMMEDIATE;');
-  try {
-    const existing = db
-      .prepare('SELECT id FROM vouchers WHERE company_id = ? AND voucher_type = ? AND voucher_number = ?')
-      .get(input.companyId, input.voucherType, voucherNumber) as { id: number } | undefined;
+  return db.transaction(async (tx) => {
+    const existing = await tx.queryOne<{ id: number }>(
+      'SELECT id FROM vouchers WHERE company_id = ? AND voucher_type = ? AND voucher_number = ?',
+      [input.companyId, input.voucherType, voucherNumber]
+    );
     if (existing) {
       throw new Error(`Voucher already exists: ${input.voucherType} #${voucherNumber}`);
     }
 
-    const { voucherId, grandTotal, totalTaxAmount } = upsertVoucherWithItems(db, input);
+    const { voucherId, grandTotal, totalTaxAmount } = await upsertVoucherWithItems(tx, input);
 
-    const voucherRow = db
-      .prepare('SELECT party_ledger_id, taxable_amount FROM vouchers WHERE id = ?')
-      .get(voucherId) as { party_ledger_id: number | null; taxable_amount: number };
+    const voucherRow = (await tx.queryOne<{ party_ledger_id: number | null; taxable_amount: number }>(
+      'SELECT party_ledger_id, taxable_amount FROM vouchers WHERE id = ?',
+      [voucherId]
+    ))!;
 
     const stockMovements: VoucherPostingResult['stockMovements'] = [];
     const items = input.items || [];
@@ -970,7 +998,7 @@ export function postVoucherTransaction(
         continue;
       }
 
-      const moved = recordStockMovement(db, {
+      const moved = await recordStockMovement(tx, {
         companyId: input.companyId,
         sku,
         movementType,
@@ -996,9 +1024,10 @@ export function postVoucherTransaction(
 
     let newPartyBalance: number | null = null;
     if (voucherRow.party_ledger_id !== null) {
-      const ledger = db
-        .prepare('SELECT id, current_balance, ledger_group FROM ledgers WHERE id = ?')
-        .get(voucherRow.party_ledger_id) as { id: number; current_balance: number; ledger_group: string };
+      const ledger = (await tx.queryOne<{ id: number; current_balance: number; ledger_group: string }>(
+        'SELECT id, current_balance, ledger_group FROM ledgers WHERE id = ?',
+        [voucherRow.party_ledger_id]
+      ))!;
 
       let balanceDelta = 0;
       if (input.voucherType === 'Sales' || input.voucherType === 'Purchase') {
@@ -1009,16 +1038,16 @@ export function postVoucherTransaction(
 
       if (balanceDelta !== 0) {
         newPartyBalance = Math.round((ledger.current_balance + balanceDelta + Number.EPSILON) * 100) / 100;
-        db.prepare("UPDATE ledgers SET current_balance = ?, updated_at = datetime('now') WHERE id = ?").run(
+        await tx.execute("UPDATE ledgers SET current_balance = ?, updated_at = datetime('now') WHERE id = ?", [
           newPartyBalance,
-          ledger.id
-        );
+          ledger.id,
+        ]);
       } else {
         newPartyBalance = ledger.current_balance;
       }
     }
 
-    const auditLogId = recordAiAuditLog(db, {
+    const auditLogId = await recordAiAuditLog(tx, {
       companyId: input.companyId,
       userId: input.createdByUserId ?? null,
       module: 'vouchers',
@@ -1029,7 +1058,6 @@ export function postVoucherTransaction(
       referencedEntityId: String(voucherId),
     });
 
-    db.exec('COMMIT;');
     return {
       voucherId,
       voucherType: input.voucherType,
@@ -1042,23 +1070,19 @@ export function postVoucherTransaction(
       newPartyBalance,
       auditLogId,
     };
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
-  }
+  });
 }
 
-export function updateLedgerById(
-  db: DatabaseSync,
+export async function updateLedgerById(
+  db: DbClient,
   ledgerId: number,
   input: Partial<Omit<LedgerInput, 'companyId'>>
 ) {
-  const existing = db.prepare('SELECT * FROM ledgers WHERE id = ?').get(ledgerId) as
-    | Record<string, unknown>
-    | undefined;
+  const existing = await db.queryOne<Record<string, unknown>>('SELECT * FROM ledgers WHERE id = ?', [ledgerId]);
   if (!existing) throw new Error(`Ledger not found: ${ledgerId}`);
 
-  db.prepare(`
+  await db.execute(
+    `
     UPDATE ledgers SET
       ledger_name = ?,
       ledger_group = ?,
@@ -1075,48 +1099,49 @@ export function updateLedgerById(
       status = ?,
       updated_at = datetime('now')
     WHERE id = ?
-  `).run(
-    input.ledgerName?.trim() || (existing.ledger_name as string),
-    input.ledgerGroup || (existing.ledger_group as string),
-    input.gstin !== undefined ? input.gstin.trim().toUpperCase() : (existing.gstin as string),
-    input.stateName !== undefined ? input.stateName.trim() : (existing.state_name as string),
-    input.city !== undefined ? input.city.trim() : (existing.city as string),
-    input.contactPerson !== undefined ? input.contactPerson.trim() : (existing.contact_person as string),
-    input.phone !== undefined ? input.phone.trim() : (existing.phone as string),
-    input.email !== undefined ? input.email.trim().toLowerCase() : (existing.email as string),
-    input.creditLimit !== undefined ? Number(input.creditLimit) : (existing.credit_limit as number),
-    input.creditDays !== undefined ? Number(input.creditDays) : (existing.credit_days as number),
-    input.openingBalance !== undefined ? Number(input.openingBalance) : (existing.opening_balance as number),
-    input.openingBalanceType || (existing.opening_balance_type as string),
-    input.status || (existing.status as string),
-    ledgerId
+  `,
+    [
+      input.ledgerName?.trim() || (existing.ledger_name as string),
+      input.ledgerGroup || (existing.ledger_group as string),
+      input.gstin !== undefined ? input.gstin.trim().toUpperCase() : (existing.gstin as string),
+      input.stateName !== undefined ? input.stateName.trim() : (existing.state_name as string),
+      input.city !== undefined ? input.city.trim() : (existing.city as string),
+      input.contactPerson !== undefined ? input.contactPerson.trim() : (existing.contact_person as string),
+      input.phone !== undefined ? input.phone.trim() : (existing.phone as string),
+      input.email !== undefined ? input.email.trim().toLowerCase() : (existing.email as string),
+      input.creditLimit !== undefined ? Number(input.creditLimit) : (existing.credit_limit as number),
+      input.creditDays !== undefined ? Number(input.creditDays) : (existing.credit_days as number),
+      input.openingBalance !== undefined ? Number(input.openingBalance) : (existing.opening_balance as number),
+      input.openingBalanceType || (existing.opening_balance_type as string),
+      input.status || (existing.status as string),
+      ledgerId,
+    ]
   );
 
-  return db.prepare('SELECT * FROM ledgers WHERE id = ?').get(ledgerId);
+  return await db.queryOne('SELECT * FROM ledgers WHERE id = ?', [ledgerId]);
 }
 
-export function deleteLedgerById(db: DatabaseSync, ledgerId: number): void {
-  const used = db
-    .prepare('SELECT COUNT(*) as cnt FROM vouchers WHERE party_ledger_id = ?')
-    .get(ledgerId) as { cnt: number };
+export async function deleteLedgerById(db: DbClient, ledgerId: number): Promise<void> {
+  const used = (await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM vouchers WHERE party_ledger_id = ?', [
+    ledgerId,
+  ]))!;
   if (used.cnt > 0) {
     throw new Error('Cannot delete ledger referenced by existing vouchers');
   }
-  const res = db.prepare('DELETE FROM ledgers WHERE id = ?').run(ledgerId);
+  const res = await db.execute('DELETE FROM ledgers WHERE id = ?', [ledgerId]);
   if (res.changes === 0) throw new Error(`Ledger not found: ${ledgerId}`);
 }
 
-export function updateGodownById(
-  db: DatabaseSync,
+export async function updateGodownById(
+  db: DbClient,
   godownId: number,
   input: Partial<Omit<GodownInput, 'companyId'>>
 ) {
-  const existing = db.prepare('SELECT * FROM godowns WHERE id = ?').get(godownId) as
-    | Record<string, unknown>
-    | undefined;
+  const existing = await db.queryOne<Record<string, unknown>>('SELECT * FROM godowns WHERE id = ?', [godownId]);
   if (!existing) throw new Error(`Godown not found: ${godownId}`);
 
-  db.prepare(`
+  await db.execute(
+    `
     UPDATE godowns SET
       godown_code = ?,
       name = ?,
@@ -1125,37 +1150,39 @@ export function updateGodownById(
       state_name = ?,
       is_primary = ?
     WHERE id = ?
-  `).run(
-    input.godownCode ? slugifyCode(input.godownCode) : (existing.godown_code as string),
-    input.name?.trim() || (existing.name as string),
-    input.address !== undefined ? input.address.trim() : (existing.address as string),
-    input.city !== undefined ? input.city.trim() : (existing.city as string),
-    input.stateName !== undefined ? input.stateName.trim() : (existing.state_name as string),
-    input.isPrimary !== undefined ? (input.isPrimary ? 1 : 0) : (existing.is_primary as number),
-    godownId
+  `,
+    [
+      input.godownCode ? slugifyCode(input.godownCode) : (existing.godown_code as string),
+      input.name?.trim() || (existing.name as string),
+      input.address !== undefined ? input.address.trim() : (existing.address as string),
+      input.city !== undefined ? input.city.trim() : (existing.city as string),
+      input.stateName !== undefined ? input.stateName.trim() : (existing.state_name as string),
+      input.isPrimary !== undefined ? (input.isPrimary ? 1 : 0) : (existing.is_primary as number),
+      godownId,
+    ]
   );
 
-  return db.prepare('SELECT * FROM godowns WHERE id = ?').get(godownId);
+  return await db.queryOne('SELECT * FROM godowns WHERE id = ?', [godownId]);
 }
 
-export function deleteGodownById(db: DatabaseSync, godownId: number): void {
-  const res = db.prepare('DELETE FROM godowns WHERE id = ?').run(godownId);
+export async function deleteGodownById(db: DbClient, godownId: number): Promise<void> {
+  const res = await db.execute('DELETE FROM godowns WHERE id = ?', [godownId]);
   if (res.changes === 0) throw new Error(`Godown not found: ${godownId}`);
 }
 
-export function deleteInventoryItemById(db: DatabaseSync, itemId: number): void {
-  const used = db
-    .prepare('SELECT COUNT(*) as cnt FROM stock_movements WHERE item_id = ?')
-    .get(itemId) as { cnt: number };
+export async function deleteInventoryItemById(db: DbClient, itemId: number): Promise<void> {
+  const used = (await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM stock_movements WHERE item_id = ?', [
+    itemId,
+  ]))!;
   if (used.cnt > 0) {
     throw new Error('Cannot delete inventory item with recorded stock movements');
   }
-  const res = db.prepare('DELETE FROM inventory_items WHERE id = ?').run(itemId);
+  const res = await db.execute('DELETE FROM inventory_items WHERE id = ?', [itemId]);
   if (res.changes === 0) throw new Error(`Inventory item not found: ${itemId}`);
 }
 
-export function createTallySyncLog(
-  db: DatabaseSync,
+export async function createTallySyncLog(
+  db: DbClient,
   input: {
     companyId?: number | null;
     syncDirection: 'IMPORT_FROM_TALLY' | 'EXPORT_TO_TALLY' | 'FILE_INGEST';
@@ -1168,16 +1195,16 @@ export function createTallySyncLog(
     errorMessage?: string;
     payloadSummary?: string;
   }
-): number {
-  const res = db
-    .prepare(`
+): Promise<number> {
+  return db.insertReturningId(
+    `
       INSERT INTO tally_sync_logs (
         company_id, sync_direction, entity_type, source_format, source_ref,
         status, records_processed, records_failed, error_message, payload_summary,
         completed_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'STARTED' THEN NULL ELSE datetime('now') END)
-    `)
-    .run(
+    `,
+    [
       input.companyId ?? null,
       input.syncDirection,
       input.entityType,
@@ -1188,13 +1215,13 @@ export function createTallySyncLog(
       input.recordsFailed ?? 0,
       input.errorMessage || '',
       input.payloadSummary || '',
-      input.status
-    );
-  return Number(res.lastInsertRowid);
+      input.status,
+    ]
+  );
 }
 
-export function recordAiAuditLog(
-  db: DatabaseSync,
+export async function recordAiAuditLog(
+  db: DbClient,
   input: {
     companyId?: number | null;
     userId?: number | null;
@@ -1207,15 +1234,15 @@ export function recordAiAuditLog(
     executionMs?: number;
     status?: string;
   }
-): number {
-  const res = db
-    .prepare(`
+): Promise<number> {
+  return db.insertReturningId(
+    `
       INSERT INTO ai_audit_logs (
         company_id, user_id, module, action, prompt_or_input, output_summary,
         referenced_entity_type, referenced_entity_id, execution_ms, status
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    .run(
+    `,
+    [
       input.companyId ?? null,
       input.userId ?? null,
       input.module,
@@ -1225,7 +1252,7 @@ export function recordAiAuditLog(
       input.referencedEntityType || '',
       input.referencedEntityId || '',
       input.executionMs ?? 0,
-      input.status || 'OK'
-    );
-  return Number(res.lastInsertRowid);
+      input.status || 'OK',
+    ]
+  );
 }

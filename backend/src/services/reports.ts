@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '../../../database/src/index.ts';
 import { getActiveCompany } from '../../../database/src/index.ts';
 
 export interface StockSummaryItem {
@@ -23,11 +23,11 @@ export interface StockSummaryItem {
   isLowStock: boolean;
 }
 
-export function getCurrentStockSummaryReport(
-  db: DatabaseSync,
+export async function getCurrentStockSummaryReport(
+  db: DbClient,
   filters?: { category?: string; search?: string }
 ) {
-  const company = getActiveCompany(db);
+  const company = await getActiveCompany(db);
   if (!company) {
     return {
       company: null,
@@ -49,23 +49,7 @@ export function getCurrentStockSummaryReport(
     params.push(q, q, q);
   }
 
-  const rows = db
-    .prepare(`
-      SELECT
-        i.id, i.sku, i.item_name, i.category, i.hsn_sac, i.uom, i.tax_rate,
-        i.unit_cost, i.selling_price, i.opening_stock, i.current_stock,
-        i.reorder_level, i.safety_stock, i.storage_bin,
-        COALESCE(g.name, '') as godown_name,
-        COALESCE(SUM(CASE WHEN sm.movement_type = 'IN' THEN sm.quantity ELSE 0 END), 0) as total_in,
-        COALESCE(SUM(CASE WHEN sm.movement_type = 'OUT' THEN sm.quantity ELSE 0 END), 0) as total_out
-      FROM inventory_items i
-      LEFT JOIN godowns g ON g.id = i.primary_godown_id
-      LEFT JOIN stock_movements sm ON sm.item_id = i.id
-      WHERE ${clauses.join(' AND ')}
-      GROUP BY i.id
-      ORDER BY i.sku ASC
-    `)
-    .all(...params) as Array<{
+  const rows = await db.queryAll<{
     id: number;
     sku: string;
     item_name: string;
@@ -83,7 +67,26 @@ export function getCurrentStockSummaryReport(
     godown_name: string;
     total_in: number;
     total_out: number;
-  }>;
+  }>(
+    `
+      SELECT
+        i.id, i.sku, i.item_name, i.category, i.hsn_sac, i.uom, i.tax_rate,
+        i.unit_cost, i.selling_price, i.opening_stock, i.current_stock,
+        i.reorder_level, i.safety_stock, i.storage_bin,
+        COALESCE(MAX(g.name), '') as godown_name,
+        COALESCE(SUM(CASE WHEN sm.movement_type = 'IN' THEN sm.quantity ELSE 0 END), 0) as total_in,
+        COALESCE(SUM(CASE WHEN sm.movement_type = 'OUT' THEN sm.quantity ELSE 0 END), 0) as total_out
+      FROM inventory_items i
+      LEFT JOIN godowns g ON g.id = i.primary_godown_id
+      LEFT JOIN stock_movements sm ON sm.item_id = i.id
+      WHERE ${clauses.join(' AND ')}
+      GROUP BY i.id, i.sku, i.item_name, i.category, i.hsn_sac, i.uom, i.tax_rate,
+               i.unit_cost, i.selling_price, i.opening_stock, i.current_stock,
+               i.reorder_level, i.safety_stock, i.storage_bin
+      ORDER BY i.sku ASC
+    `,
+    params
+  );
 
   const items: StockSummaryItem[] = rows.map((r) => ({
     id: r.id,
@@ -119,8 +122,8 @@ export function getCurrentStockSummaryReport(
   };
 }
 
-export function getLowStockReorderReport(db: DatabaseSync) {
-  const company = getActiveCompany(db);
+export async function getLowStockReorderReport(db: DbClient) {
+  const company = await getActiveCompany(db);
   if (!company) {
     return {
       company: null,
@@ -129,15 +132,7 @@ export function getLowStockReorderReport(db: DatabaseSync) {
     };
   }
 
-  const rows = db
-    .prepare(`
-      SELECT i.*, COALESCE(g.name, '') as godown_name
-      FROM inventory_items i
-      LEFT JOIN godowns g ON g.id = i.primary_godown_id
-      WHERE i.company_id = ? AND (i.current_stock <= i.reorder_level OR i.current_stock <= 0)
-      ORDER BY (i.current_stock - i.reorder_level) ASC, i.sku ASC
-    `)
-    .all(company.id) as Array<{
+  const rows = await db.queryAll<{
     id: number;
     sku: string;
     item_name: string;
@@ -151,7 +146,16 @@ export function getLowStockReorderReport(db: DatabaseSync) {
     lead_time_days: number;
     monthly_velocity: number;
     godown_name: string;
-  }>;
+  }>(
+    `
+      SELECT i.*, COALESCE(g.name, '') as godown_name
+      FROM inventory_items i
+      LEFT JOIN godowns g ON g.id = i.primary_godown_id
+      WHERE i.company_id = ? AND (i.current_stock <= i.reorder_level OR i.current_stock <= 0)
+      ORDER BY (i.current_stock - i.reorder_level) ASC, i.sku ASC
+    `,
+    [company.id]
+  );
 
   const items = rows.map((r) => {
     const shortfall = Math.max(0, r.reorder_level - r.current_stock);
@@ -196,11 +200,11 @@ export function getLowStockReorderReport(db: DatabaseSync) {
   };
 }
 
-export function getStockMovementLedgerReport(
-  db: DatabaseSync,
+export async function getStockMovementLedgerReport(
+  db: DbClient,
   filters?: { sku?: string; movementType?: string; limit?: number }
 ) {
-  const company = getActiveCompany(db);
+  const company = await getActiveCompany(db);
   if (!company) {
     return { company: null, movements: [] };
   }
@@ -220,8 +224,8 @@ export function getStockMovementLedgerReport(
   const limit = Math.min(200, Math.max(1, Number(filters?.limit || 100)));
   params.push(limit);
 
-  const movements = db
-    .prepare(`
+  const movements = await db.queryAll(
+    `
       SELECT
         sm.id, sm.movement_type, sm.quantity, sm.unit_rate,
         sm.reference_type, sm.reference_id, sm.narration, sm.moved_at,
@@ -235,8 +239,9 @@ export function getStockMovementLedgerReport(
       WHERE ${clauses.join(' AND ')}
       ORDER BY sm.moved_at DESC, sm.id DESC
       LIMIT ?
-    `)
-    .all(...params);
+    `,
+    params
+  );
 
   return {
     company: { id: company.id, name: company.name },
@@ -244,43 +249,31 @@ export function getStockMovementLedgerReport(
   };
 }
 
-export function getPartyLedgerStatementReport(db: DatabaseSync, ledgerId: number) {
-  const company = getActiveCompany(db);
+export async function getPartyLedgerStatementReport(db: DbClient, ledgerId: number) {
+  const company = await getActiveCompany(db);
   if (!company) {
     return null;
   }
 
-  const ledger = db
-    .prepare('SELECT * FROM ledgers WHERE id = ? AND company_id = ?')
-    .get(ledgerId, company.id) as
-    | {
-        id: number;
-        ledger_name: string;
-        ledger_group: string;
-        gstin: string;
-        state_name: string;
-        city: string;
-        opening_balance: number;
-        opening_balance_type: 'Dr' | 'Cr';
-        current_balance: number;
-        credit_limit: number;
-        credit_days: number;
-      }
-    | undefined;
+  const ledger = await db.queryOne<{
+    id: number;
+    ledger_name: string;
+    ledger_group: string;
+    gstin: string;
+    state_name: string;
+    city: string;
+    opening_balance: number;
+    opening_balance_type: 'Dr' | 'Cr';
+    current_balance: number;
+    credit_limit: number;
+    credit_days: number;
+  }>('SELECT * FROM ledgers WHERE id = ? AND company_id = ?', [ledgerId, company.id]);
 
   if (!ledger) {
     return null;
   }
 
-  const vouchers = db
-    .prepare(`
-      SELECT id, voucher_type, voucher_number, voucher_date, reference_number,
-             taxable_amount, total_tax_amount, grand_total, narration, tally_sync_status
-      FROM vouchers
-      WHERE company_id = ? AND party_ledger_id = ?
-      ORDER BY voucher_date ASC, id ASC
-    `)
-    .all(company.id, ledger.id) as Array<{
+  const vouchers = await db.queryAll<{
     id: number;
     voucher_type: string;
     voucher_number: string;
@@ -291,7 +284,16 @@ export function getPartyLedgerStatementReport(db: DatabaseSync, ledgerId: number
     grand_total: number;
     narration: string;
     tally_sync_status: string;
-  }>;
+  }>(
+    `
+      SELECT id, voucher_type, voucher_number, voucher_date, reference_number,
+             taxable_amount, total_tax_amount, grand_total, narration, tally_sync_status
+      FROM vouchers
+      WHERE company_id = ? AND party_ledger_id = ?
+      ORDER BY voucher_date ASC, id ASC
+    `,
+    [company.id, ledger.id]
+  );
 
   // Signed running balance: positive = Dr, negative = Cr
   let runningSigned =

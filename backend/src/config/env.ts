@@ -73,6 +73,7 @@ export interface BackendConfig {
   publicDomain: string;
   apiBaseUrl: string;
   allowedOrigins: string[];
+  databaseUrl: string;
   databasePath: string;
   frontendDistDir: string;
   tallySyncSecret: string;
@@ -112,6 +113,7 @@ export function getBackendConfig(): BackendConfig {
       ? PRODUCTION_ALLOWED_ORIGINS
       : DEV_ALLOWED_ORIGINS;
 
+  const databaseUrl = (process.env.DATABASE_URL || '').trim();
   const rawDbPath = process.env.DATABASE_PATH?.trim();
   const databasePath = rawDbPath
     ? rawDbPath === ':memory:'
@@ -152,6 +154,7 @@ export function getBackendConfig(): BackendConfig {
     publicDomain,
     apiBaseUrl: (process.env.API_BASE_URL || defaultApiBase).replace(/\/+$/, ''),
     allowedOrigins,
+    databaseUrl,
     databasePath,
     frontendDistDir,
     tallySyncSecret: configuredTallySecret,

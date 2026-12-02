@@ -10,7 +10,14 @@
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit",
     "migrate": "node src/migrate.ts",
+    "pg:migrate-data": "node src/migrateToPostgres.ts",
     "ingest": "node src/ingest.ts",
     "test": "node src/verify.ts"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
   }
 }

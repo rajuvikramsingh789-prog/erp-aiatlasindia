@@ -78,24 +78,24 @@ export async function handleAuthRoutes(ctx: RouteContext): Promise<boolean> {
     const email = assertEmail(body.email);
     const password = assertStrongPassword(body.password, 'password');
 
-    let company = getActiveCompany(db);
+    let company = await getActiveCompany(db);
     if (!company) {
       const companyName = assertNonEmptyString(body.companyName, 'companyName', 180);
-      company = upsertCompany(db, {
+      company = await upsertCompany(db, {
         name: companyName,
         gstin: body.gstin,
         stateName: body.stateName,
       });
     }
 
-    const createdUser = upsertUser(db, {
+    const createdUser = (await upsertUser(db, {
       companyId: company.id,
       roleName: 'Admin',
       fullName,
       email,
       phone: body.phone,
       passwordHash: hashPassword(password),
-    }) as {
+    })) as {
       id: number;
       company_id: number;
       full_name: string;
@@ -114,7 +114,7 @@ export async function handleAuthRoutes(ctx: RouteContext): Promise<boolean> {
       config.authJwtSecret
     );
 
-    recordAiAuditLog(db, {
+    await recordAiAuditLog(db, {
       companyId: company.id,
       userId: createdUser.id,
       module: 'auth',
@@ -149,14 +149,13 @@ export async function handleAuthRoutes(ctx: RouteContext): Promise<boolean> {
     const email = assertEmail(body.email);
     const password = assertNonEmptyString(body.password, 'password', 128);
 
-    const userRow = db
-      .prepare(
-        `SELECT u.id, u.company_id, u.full_name, u.email, u.password_hash, u.is_active, r.name as role_name
-         FROM users u
-         JOIN roles r ON r.id = u.role_id
-         WHERE LOWER(u.email) = LOWER(?)`
-      )
-      .get(email) as AuthenticatedUserRow | undefined;
+    const userRow = await db.queryOne<AuthenticatedUserRow>(
+      `SELECT u.id, u.company_id, u.full_name, u.email, u.password_hash, u.is_active, r.name as role_name
+       FROM users u
+       JOIN roles r ON r.id = u.role_id
+       WHERE LOWER(u.email) = LOWER(?)`,
+      [email]
+    );
 
     if (!userRow || userRow.is_active !== 1 || !verifyPassword(password, userRow.password_hash)) {
       logger.warn('auth_login_failed', { requestId, email, ip });
@@ -175,7 +174,7 @@ export async function handleAuthRoutes(ctx: RouteContext): Promise<boolean> {
       config.authJwtSecret
     );
 
-    recordAiAuditLog(db, {
+    await recordAiAuditLog(db, {
       companyId: userRow.company_id,
       userId: userRow.id,
       module: 'auth',

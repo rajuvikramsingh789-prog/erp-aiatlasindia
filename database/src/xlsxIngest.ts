@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from './dbClient.ts';
 import { validateGstinFormat, type TaxRegime, type VoucherItemInput } from './gst.ts';
 import {
   createTallySyncLog,
@@ -287,20 +287,20 @@ function mergeLedger(
  * Parses and idempotently ingests a real TallyHelp / TallyPrime .xlsx workbook (e.g. ERP_Masterbook.xlsx)
  * into SQLite without fabricating missing data, logging full counts and skipped/unmapped sheets to tally_sync_logs.
  */
-export function ingestXlsxWorkbook(
-  db: DatabaseSync,
+export async function ingestXlsxWorkbook(
+  db: DbClient,
   fileInput: Buffer | string,
   options?: XlsxIngestOptions
-): XlsxIngestReport {
+): Promise<XlsxIngestReport> {
   const workbook = readXlsxWorkbook(fileInput);
   const warnings: string[] = [];
   const skippedSheets: Array<{ sheetName: string; rowCount: number; reason: string }> = [];
   const sheetBreakdown: SheetMappingEntry[] = [];
   let failedRows = 0;
 
-  let company = options?.companyCode ? getCompanyByCode(db, options.companyCode) : getActiveCompany(db);
+  let company = options?.companyCode ? await getCompanyByCode(db, options.companyCode) : await getActiveCompany(db);
   if (!company && options?.fallbackCompany?.name?.trim()) {
-    company = upsertCompany(db, options.fallbackCompany);
+    company = await upsertCompany(db, options.fallbackCompany);
   }
   if (!company) {
     throw new Error(
@@ -310,9 +310,7 @@ export function ingestXlsxWorkbook(
 
   // Pre-seed itemMap with existing DB items so updates preserve prior real fields cleanly
   const itemMap = new Map<string, MergedItemDraft>();
-  const existingDbItems = db
-    .prepare('SELECT sku, item_name, uom, unit_cost, selling_price, tax_rate, opening_stock FROM inventory_items WHERE company_id = ?')
-    .all(company.id) as Array<{
+  const existingDbItems = await db.queryAll<{
     sku: string;
     item_name: string;
     uom: string;
@@ -320,7 +318,10 @@ export function ingestXlsxWorkbook(
     selling_price: number;
     tax_rate: number;
     opening_stock: number;
-  }>;
+  }>(
+    'SELECT sku, item_name, uom, unit_cost, selling_price, tax_rate, opening_stock FROM inventory_items WHERE company_id = ?',
+    [company.id]
+  );
   for (const row of existingDbItems) {
     itemMap.set(row.item_name.trim().toLowerCase(), {
       itemName: row.item_name.trim(),
@@ -934,208 +935,208 @@ export function ingestXlsxWorkbook(
     vouchers: 0,
   };
 
-  db.exec('BEGIN IMMEDIATE;');
   try {
-    // Clear prior historical Stock Journal movements from the same XLSX keys BEFORE recalculating items
-    for (const vch of voucherMap.values()) {
-      if (vch.stockMoveLines.length === 0) continue;
-      const refId = `${vch.voucherType}#${vch.canonicalNumber}`;
-      db.prepare("DELETE FROM stock_movements WHERE company_id = ? AND reference_type = 'XLSX_VOUCHER' AND reference_id = ?").run(
-        company.id,
-        refId
-      );
-    }
-
-    for (const u of unitsToSave) {
-      upsertUnit(db, { companyId: company.id, symbol: u.symbol, formalName: u.formalName });
-      counts.units += 1;
-    }
-
-    for (const g of godownsToSave.values()) {
-      upsertGodown(db, { companyId: company.id, name: g.name, address: g.address, city: g.city });
-      counts.godowns += 1;
-    }
-
-    for (const item of itemMap.values()) {
-      upsertInventoryItem(db, {
-        companyId: company.id,
-        sku: item.sku,
-        itemName: item.itemName,
-        uom: item.uom,
-        taxRate: item.taxRate,
-        unitCost: item.unitCost,
-        sellingPrice: item.sellingPrice,
-        openingStock: item.openingStock,
-        godownName: item.godownName,
-      });
-      counts.inventory_items += 1;
-    }
-
-    for (const l of ledgerMap.values()) {
-      const ledgerInput: LedgerInput = {
-        companyId: company.id,
-        ledgerName: l.ledgerName,
-        ledgerGroup: l.ledgerGroup,
-        gstin: l.gstin,
-        stateName: l.stateName,
-        city: l.city,
-        contactPerson: l.contactPerson,
-        phone: l.phone,
-        openingBalance: l.openingBalance,
-        openingBalanceType: l.openingBalanceType,
-        currentBalance: l.openingBalance,
-        overdueAmount: l.overdueAmount,
-        oldestBillRef: l.oldestBillRef,
-        oldestBillDate: l.oldestBillDate,
-        status: l.status,
-      };
-      upsertLedger(db, ledgerInput);
-      counts.ledgers += 1;
-    }
-
-    for (const vch of voucherMap.values()) {
-      const itemsTaxable = vch.items.reduce((s, it) => s + Number(it.taxableValue ?? it.quantity * it.rate), 0);
-      const taxableAmount = vch.taxableAmount > 0 ? Number(vch.taxableAmount.toFixed(2)) : Number(itemsTaxable.toFixed(2));
-      const totalTax = vch.cgstAmount + vch.sgstAmount + vch.igstAmount;
-      const derivedPct = taxableAmount > 0 && totalTax > 0 ? Number(((totalTax / taxableAmount) * 100).toFixed(2)) : 0;
-      const taxRegime: TaxRegime =
-        vch.voucherType === 'Payment' || vch.voucherType === 'Receipt' || vch.voucherType === 'Stock Journal'
-          ? 'NONE'
-          : vch.igstAmount > 0
-          ? 'IGST'
-          : vch.cgstAmount > 0 || vch.sgstAmount > 0
-          ? 'CGST_SGST'
-          : 'NONE';
-
-      const normalizedItems: VoucherItemInput[] = vch.items.map((it, idx) => ({
-        ...it,
-        lineNo: idx + 1,
-        gstRate: it.gstRate ?? derivedPct,
-      }));
-
-      const grandTotal =
-        vch.grandTotal > 0 ? Number(vch.grandTotal.toFixed(2)) : Number((taxableAmount + totalTax).toFixed(2));
-
-      const voucherInput: VoucherInput = {
-        companyId: company.id,
-        voucherType: vch.voucherType,
-        voucherNumber: vch.canonicalNumber,
-        voucherDate: vch.voucherDate,
-        referenceNumber: vch.billRef,
-        partyName: vch.partyName,
-        partyGstin: vch.partyGstin,
-        placeOfSupply: vch.placeOfSupply,
-        taxRegime,
-        taxableAmount,
-        cgstAmount: Number(vch.cgstAmount.toFixed(2)),
-        sgstAmount: Number(vch.sgstAmount.toFixed(2)),
-        igstAmount: Number(vch.igstAmount.toFixed(2)),
-        grandTotal,
-        narration: Array.from(new Set(vch.narrationParts)).join(' | ').slice(0, 240),
-        tallySyncStatus: 'Pending',
-        items: normalizedItems.length > 0 ? normalizedItems : undefined,
-      };
-      upsertVoucherWithItems(db, voucherInput);
-      counts.vouchers += 1;
-
-      if (vch.stockMoveLines.length > 0) {
+    return await db.transaction(async (tx) => {
+      // Clear prior historical Stock Journal movements from the same XLSX keys BEFORE recalculating items
+      for (const vch of voucherMap.values()) {
+        if (vch.stockMoveLines.length === 0) continue;
         const refId = `${vch.voucherType}#${vch.canonicalNumber}`;
-        const prevAffected = db
-          .prepare("SELECT DISTINCT item_id FROM stock_movements WHERE company_id = ? AND reference_type = 'XLSX_VOUCHER' AND reference_id = ?")
-          .all(company.id, refId) as Array<{ item_id: number }>;
-        db.prepare("DELETE FROM stock_movements WHERE company_id = ? AND reference_type = 'XLSX_VOUCHER' AND reference_id = ?").run(
+        await tx.execute("DELETE FROM stock_movements WHERE company_id = ? AND reference_type = 'XLSX_VOUCHER' AND reference_id = ?", [
           company.id,
-          refId
-        );
-        for (const prev of prevAffected) {
-          recalculateItemStockFromMovements(db, company.id, prev.item_id);
-        }
+          refId,
+        ]);
+      }
 
-        const isTransferVoucher = vch.stockMoveLines.some((l) => l.changeMode.toLowerCase().includes('transfer'));
-        if (isTransferVoucher) {
-          const consLines = vch.stockMoveLines.filter((l) => l.flow === 'CONSUMPTION');
-          const prodLines = vch.stockMoveLines.filter((l) => l.flow === 'PRODUCTION');
-          for (const c of consLines) {
-            const matchProd = prodLines.find((p) => p.itemName === c.itemName && p.quantity === c.quantity);
-            recordStockMovement(db, {
-              companyId: company.id,
-              sku: slugSkuFromName(c.itemName),
-              movementType: 'TRANSFER',
-              quantity: c.quantity,
-              unitRate: c.rate,
-              sourceGodownName: c.godownName,
-              destinationGodownName: matchProd?.godownName || c.godownName,
-              referenceType: 'XLSX_VOUCHER',
-              referenceId: refId,
-              narration: c.changeMode,
-              movedAt: vch.voucherDate,
-              allowNegativeStock: true,
-            });
-            counts.stock_movements += 1;
+      for (const u of unitsToSave) {
+        await upsertUnit(tx, { companyId: company.id, symbol: u.symbol, formalName: u.formalName });
+        counts.units += 1;
+      }
+
+      for (const g of godownsToSave.values()) {
+        await upsertGodown(tx, { companyId: company.id, name: g.name, address: g.address, city: g.city });
+        counts.godowns += 1;
+      }
+
+      for (const item of itemMap.values()) {
+        await upsertInventoryItem(tx, {
+          companyId: company.id,
+          sku: item.sku,
+          itemName: item.itemName,
+          uom: item.uom,
+          taxRate: item.taxRate,
+          unitCost: item.unitCost,
+          sellingPrice: item.sellingPrice,
+          openingStock: item.openingStock,
+          godownName: item.godownName,
+        });
+        counts.inventory_items += 1;
+      }
+
+      for (const l of ledgerMap.values()) {
+        const ledgerInput: LedgerInput = {
+          companyId: company.id,
+          ledgerName: l.ledgerName,
+          ledgerGroup: l.ledgerGroup,
+          gstin: l.gstin,
+          stateName: l.stateName,
+          city: l.city,
+          contactPerson: l.contactPerson,
+          phone: l.phone,
+          openingBalance: l.openingBalance,
+          openingBalanceType: l.openingBalanceType,
+          currentBalance: l.openingBalance,
+          overdueAmount: l.overdueAmount,
+          oldestBillRef: l.oldestBillRef,
+          oldestBillDate: l.oldestBillDate,
+          status: l.status,
+        };
+        await upsertLedger(tx, ledgerInput);
+        counts.ledgers += 1;
+      }
+
+      for (const vch of voucherMap.values()) {
+        const itemsTaxable = vch.items.reduce((s, it) => s + Number(it.taxableValue ?? it.quantity * it.rate), 0);
+        const taxableAmount = vch.taxableAmount > 0 ? Number(vch.taxableAmount.toFixed(2)) : Number(itemsTaxable.toFixed(2));
+        const totalTax = vch.cgstAmount + vch.sgstAmount + vch.igstAmount;
+        const derivedPct = taxableAmount > 0 && totalTax > 0 ? Number(((totalTax / taxableAmount) * 100).toFixed(2)) : 0;
+        const taxRegime: TaxRegime =
+          vch.voucherType === 'Payment' || vch.voucherType === 'Receipt' || vch.voucherType === 'Stock Journal'
+            ? 'NONE'
+            : vch.igstAmount > 0
+            ? 'IGST'
+            : vch.cgstAmount > 0 || vch.sgstAmount > 0
+            ? 'CGST_SGST'
+            : 'NONE';
+
+        const normalizedItems: VoucherItemInput[] = vch.items.map((it, idx) => ({
+          ...it,
+          lineNo: idx + 1,
+          gstRate: it.gstRate ?? derivedPct,
+        }));
+
+        const grandTotal =
+          vch.grandTotal > 0 ? Number(vch.grandTotal.toFixed(2)) : Number((taxableAmount + totalTax).toFixed(2));
+
+        const voucherInput: VoucherInput = {
+          companyId: company.id,
+          voucherType: vch.voucherType,
+          voucherNumber: vch.canonicalNumber,
+          voucherDate: vch.voucherDate,
+          referenceNumber: vch.billRef,
+          partyName: vch.partyName,
+          partyGstin: vch.partyGstin,
+          placeOfSupply: vch.placeOfSupply,
+          taxRegime,
+          taxableAmount,
+          cgstAmount: Number(vch.cgstAmount.toFixed(2)),
+          sgstAmount: Number(vch.sgstAmount.toFixed(2)),
+          igstAmount: Number(vch.igstAmount.toFixed(2)),
+          grandTotal,
+          narration: Array.from(new Set(vch.narrationParts)).join(' | ').slice(0, 240),
+          tallySyncStatus: 'Pending',
+          items: normalizedItems.length > 0 ? normalizedItems : undefined,
+        };
+        await upsertVoucherWithItems(tx, voucherInput);
+        counts.vouchers += 1;
+
+        if (vch.stockMoveLines.length > 0) {
+          const refId = `${vch.voucherType}#${vch.canonicalNumber}`;
+          const prevAffected = await tx.queryAll<{ item_id: number }>(
+            "SELECT DISTINCT item_id FROM stock_movements WHERE company_id = ? AND reference_type = 'XLSX_VOUCHER' AND reference_id = ?",
+            [company.id, refId]
+          );
+          await tx.execute("DELETE FROM stock_movements WHERE company_id = ? AND reference_type = 'XLSX_VOUCHER' AND reference_id = ?", [
+            company.id,
+            refId,
+          ]);
+          for (const prev of prevAffected) {
+            await recalculateItemStockFromMovements(tx, company.id, prev.item_id);
           }
-        } else {
-          for (const line of vch.stockMoveLines) {
-            const movementType: MovementType = line.flow === 'PRODUCTION' ? 'IN' : 'OUT';
-            const mv = recordStockMovement(db, {
-              companyId: company.id,
-              sku: slugSkuFromName(line.itemName),
-              movementType,
-              quantity: line.quantity,
-              unitRate: line.rate,
-              sourceGodownName: movementType === 'OUT' ? line.godownName : undefined,
-              destinationGodownName: movementType === 'IN' ? line.godownName : undefined,
-              referenceType: 'XLSX_VOUCHER',
-              referenceId: refId,
-              narration: line.changeMode || line.flow,
-              movedAt: vch.voucherDate,
-              allowNegativeStock: true,
-            });
-            if (mv.newStock < 0) {
-              warnings.push(`Historical Stock Journal ${refId}: ${slugSkuFromName(line.itemName)} reached ${mv.newStock} (no prior opening stock in source sheet).`);
+
+          const isTransferVoucher = vch.stockMoveLines.some((l) => l.changeMode.toLowerCase().includes('transfer'));
+          if (isTransferVoucher) {
+            const consLines = vch.stockMoveLines.filter((l) => l.flow === 'CONSUMPTION');
+            const prodLines = vch.stockMoveLines.filter((l) => l.flow === 'PRODUCTION');
+            for (const c of consLines) {
+              const matchProd = prodLines.find((p) => p.itemName === c.itemName && p.quantity === c.quantity);
+              await recordStockMovement(tx, {
+                companyId: company.id,
+                sku: slugSkuFromName(c.itemName),
+                movementType: 'TRANSFER',
+                quantity: c.quantity,
+                unitRate: c.rate,
+                sourceGodownName: c.godownName,
+                destinationGodownName: matchProd?.godownName || c.godownName,
+                referenceType: 'XLSX_VOUCHER',
+                referenceId: refId,
+                narration: c.changeMode,
+                movedAt: vch.voucherDate,
+                allowNegativeStock: true,
+              });
+              counts.stock_movements += 1;
             }
-            counts.stock_movements += 1;
+          } else {
+            for (const line of vch.stockMoveLines) {
+              const movementType: MovementType = line.flow === 'PRODUCTION' ? 'IN' : 'OUT';
+              const mv = await recordStockMovement(tx, {
+                companyId: company.id,
+                sku: slugSkuFromName(line.itemName),
+                movementType,
+                quantity: line.quantity,
+                unitRate: line.rate,
+                sourceGodownName: movementType === 'OUT' ? line.godownName : undefined,
+                destinationGodownName: movementType === 'IN' ? line.godownName : undefined,
+                referenceType: 'XLSX_VOUCHER',
+                referenceId: refId,
+                narration: line.changeMode || line.flow,
+                movedAt: vch.voucherDate,
+                allowNegativeStock: true,
+              });
+              if (mv.newStock < 0) {
+                warnings.push(`Historical Stock Journal ${refId}: ${slugSkuFromName(line.itemName)} reached ${mv.newStock} (no prior opening stock in source sheet).`);
+              }
+              counts.stock_movements += 1;
+            }
           }
         }
       }
-    }
 
-    const totalProcessed = Object.values(counts).reduce((a, b) => a + b, 0);
-    const status: 'SUCCESS' | 'PARTIAL' = skippedSheets.length > 0 || failedRows > 0 ? 'PARTIAL' : 'SUCCESS';
-    const summaryObj = {
-      counts,
-      skippedSheetsCount: skippedSheets.length,
-      skippedSheets: skippedSheets.map((s) => `${s.sheetName} (${s.rowCount} rows: ${s.reason})`),
-      warningsCount: warnings.length,
-    };
+      const totalProcessed = Object.values(counts).reduce((a, b) => a + b, 0);
+      const status: 'SUCCESS' | 'PARTIAL' = skippedSheets.length > 0 || failedRows > 0 ? 'PARTIAL' : 'SUCCESS';
+      const summaryObj = {
+        counts,
+        skippedSheetsCount: skippedSheets.length,
+        skippedSheets: skippedSheets.map((s) => `${s.sheetName} (${s.rowCount} rows: ${s.reason})`),
+        warningsCount: warnings.length,
+      };
 
-    const syncLogId = createTallySyncLog(db, {
-      companyId: company.id,
-      syncDirection: 'FILE_INGEST',
-      entityType: 'xlsx_workbook',
-      sourceFormat: 'XLSX',
-      sourceRef: options?.sourceRef || 'ERP_Masterbook.xlsx',
-      status,
-      recordsProcessed: totalProcessed,
-      recordsFailed: failedRows,
-      errorMessage: warnings.slice(0, 8).join(' | '),
-      payloadSummary: JSON.stringify(summaryObj),
+      const syncLogId = await createTallySyncLog(tx, {
+        companyId: company.id,
+        syncDirection: 'FILE_INGEST',
+        entityType: 'xlsx_workbook',
+        sourceFormat: 'XLSX',
+        sourceRef: options?.sourceRef || 'ERP_Masterbook.xlsx',
+        status,
+        recordsProcessed: totalProcessed,
+        recordsFailed: failedRows,
+        errorMessage: warnings.slice(0, 8).join(' | '),
+        payloadSummary: JSON.stringify(summaryObj),
+      });
+
+      return {
+        syncLogId,
+        companyId: company.id,
+        companyName: company.name,
+        status,
+        counts,
+        skippedSheets,
+        sheetBreakdown,
+        warnings,
+        failedRows,
+      };
     });
-
-    db.exec('COMMIT;');
-    return {
-      syncLogId,
-      companyId: company.id,
-      companyName: company.name,
-      status,
-      counts,
-      skippedSheets,
-      sheetBreakdown,
-      warnings,
-      failedRows,
-    };
   } catch (err) {
-    db.exec('ROLLBACK;');
-    createTallySyncLog(db, {
+    await createTallySyncLog(db, {
       companyId: company.id,
       syncDirection: 'FILE_INGEST',
       entityType: 'xlsx_workbook',

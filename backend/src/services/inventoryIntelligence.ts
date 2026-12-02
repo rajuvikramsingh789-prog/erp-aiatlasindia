@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from '../../../database/src/index.ts';
 import { getActiveCompany } from '../../../database/src/index.ts';
 
 interface InventoryRow {
@@ -134,11 +134,11 @@ function assessHistorySufficiency(
  * Calculates actual stock burn rate, demand variability, days-of-cover,
  * reorder points, and history-sufficiency flags directly from `stock_movements`.
  */
-export function computeInventoryIntelligence(
-  db: DatabaseSync,
+export async function computeInventoryIntelligence(
+  db: DbClient,
   options?: { demandSurgeActive?: boolean; category?: string; lookbackDays?: number }
-): InventoryIntelligenceItem[] {
-  const company = getActiveCompany(db);
+): Promise<InventoryIntelligenceItem[]> {
+  const company = await getActiveCompany(db);
   if (!company) return [];
 
   const demandSurgeActive = Boolean(options?.demandSurgeActive);
@@ -152,59 +152,55 @@ export function computeInventoryIntelligence(
     params.push(category);
   }
 
-  const rows = db
-    .prepare(
-      `SELECT i.*, g.name as godown_name
-       FROM inventory_items i
-       LEFT JOIN godowns g ON g.id = i.primary_godown_id
-       WHERE ${clauses.join(' AND ')}
-       ORDER BY i.sku ASC`
-    )
-    .all(...params) as unknown as InventoryRow[];
+  const rows = await db.queryAll<InventoryRow>(
+    `SELECT i.*, g.name as godown_name
+     FROM inventory_items i
+     LEFT JOIN godowns g ON g.id = i.primary_godown_id
+     WHERE ${clauses.join(' AND ')}
+     ORDER BY i.sku ASC`,
+    params
+  );
 
   const nowMs = Date.now();
   const lookbackEndDate = new Date(nowMs).toISOString().slice(0, 10);
   const lookbackStartDate = new Date(nowMs - lookbackDays * 86400000).toISOString().slice(0, 10);
 
-  const outAggRows = db
-    .prepare(
-      `SELECT
-         item_id,
-         COALESCE(SUM(quantity), 0) as total_out_qty,
-         COUNT(*) as movement_count,
-         COUNT(DISTINCT substr(moved_at, 1, 10)) as distinct_days,
-         MIN(moved_at) as first_out_at,
-         MAX(moved_at) as last_out_at
-       FROM stock_movements
-       WHERE company_id = ? AND movement_type = 'OUT' AND substr(moved_at, 1, 10) >= ?
-       GROUP BY item_id`
-    )
-    .all(company.id, lookbackStartDate) as unknown as OutMovementAggRow[];
+  const outAggRows = await db.queryAll<OutMovementAggRow>(
+    `SELECT
+       item_id,
+       COALESCE(SUM(quantity), 0) as total_out_qty,
+       COUNT(*) as movement_count,
+       COUNT(DISTINCT substr(moved_at, 1, 10)) as distinct_days,
+       MIN(moved_at) as first_out_at,
+       MAX(moved_at) as last_out_at
+     FROM stock_movements
+     WHERE company_id = ? AND movement_type = 'OUT' AND substr(moved_at, 1, 10) >= ?
+     GROUP BY item_id`,
+    [company.id, lookbackStartDate]
+  );
 
-  const inAggRows = db
-    .prepare(
-      `SELECT
-         item_id,
-         COALESCE(SUM(quantity), 0) as total_in_qty,
-         COUNT(*) as movement_count,
-         MAX(moved_at) as last_in_at
-       FROM stock_movements
-       WHERE company_id = ? AND movement_type = 'IN' AND substr(moved_at, 1, 10) >= ?
-       GROUP BY item_id`
-    )
-    .all(company.id, lookbackStartDate) as unknown as InMovementAggRow[];
+  const inAggRows = await db.queryAll<InMovementAggRow>(
+    `SELECT
+       item_id,
+       COALESCE(SUM(quantity), 0) as total_in_qty,
+       COUNT(*) as movement_count,
+       MAX(moved_at) as last_in_at
+     FROM stock_movements
+     WHERE company_id = ? AND movement_type = 'IN' AND substr(moved_at, 1, 10) >= ?
+     GROUP BY item_id`,
+    [company.id, lookbackStartDate]
+  );
 
-  const dailyOutRows = db
-    .prepare(
-      `SELECT
-         item_id,
-         substr(moved_at, 1, 10) as move_day,
-         COALESCE(SUM(quantity), 0) as day_qty
-       FROM stock_movements
-       WHERE company_id = ? AND movement_type = 'OUT' AND substr(moved_at, 1, 10) >= ?
-       GROUP BY item_id, substr(moved_at, 1, 10)`
-    )
-    .all(company.id, lookbackStartDate) as unknown as DailyOutRow[];
+  const dailyOutRows = await db.queryAll<DailyOutRow>(
+    `SELECT
+       item_id,
+       substr(moved_at, 1, 10) as move_day,
+       COALESCE(SUM(quantity), 0) as day_qty
+     FROM stock_movements
+     WHERE company_id = ? AND movement_type = 'OUT' AND substr(moved_at, 1, 10) >= ?
+     GROUP BY item_id, substr(moved_at, 1, 10)`,
+    [company.id, lookbackStartDate]
+  );
 
   const outAggMap = new Map(outAggRows.map((a) => [a.item_id, a]));
   const inAggMap = new Map(inAggRows.map((a) => [a.item_id, a]));

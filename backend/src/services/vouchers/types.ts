@@ -1,5 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
 import type {
+  DbClient,
   LedgerGroup,
   MovementType,
   TaxRegime,
@@ -174,15 +174,16 @@ export function normalizeParsedDate(raw: string): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export function lookupSupportingLedger(
-  db: DatabaseSync,
+export async function lookupSupportingLedger(
+  db: DbClient,
   companyId: number,
   preferredNames: string[],
   ledgerGroup: LedgerGroup
-): { ledgerName: string; matchedInDb: boolean; ledgerGroup: LedgerGroup } {
-  const rows = db
-    .prepare('SELECT ledger_name FROM ledgers WHERE company_id = ? AND ledger_group = ?')
-    .all(companyId, ledgerGroup) as Array<{ ledger_name: string }>;
+): Promise<{ ledgerName: string; matchedInDb: boolean; ledgerGroup: LedgerGroup }> {
+  const rows = await db.queryAll<{ ledger_name: string }>(
+    'SELECT ledger_name FROM ledgers WHERE company_id = ? AND ledger_group = ?',
+    [companyId, ledgerGroup]
+  );
 
   for (const preferred of preferredNames) {
     const exact = rows.find((r) => r.ledger_name.toLowerCase() === preferred.toLowerCase());

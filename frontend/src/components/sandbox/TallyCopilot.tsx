@@ -15,6 +15,7 @@ import {
   Database,
 } from 'lucide-react';
 import type { CopilotQueryResponse } from '../../types/erp';
+import { describeApiTarget } from '../../config/env';
 import { queryTallyCopilot, type BackendHealth } from '../../utils/api';
 import { copyToClipboard, exportToCsv, formatINR } from '../../utils/formatters';
 import { CsvExportButton, EmptyState, ErrorAlert, TableSkeleton } from '../common/ErpUi';
@@ -167,7 +168,7 @@ export const TallyCopilot: React.FC<TallyCopilotProps> = ({ backendHealth }) => 
               ></span>
             </div>
             <p className="text-[11px] text-charcoal-light font-mono">
-              Endpoint: {backendHealth?.tallyEndpoint || 'http://127.0.0.1:9000'} | SQLite Live Query Engine
+              API: {describeApiTarget()} | SQLite Live Query Engine
             </p>
           </div>
         </div>

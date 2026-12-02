@@ -60,7 +60,7 @@ export async function handleTallySyncRoutes(ctx: RouteContext): Promise<boolean>
         return true;
       }
       try {
-        const summary = ingestJsonPayload(db, jsonPayload, {
+        const summary = await ingestJsonPayload(db, jsonPayload, {
           companyCode: body.companyCode,
           sourceRef: body.sourceRef || 'api_ingest',
         });
@@ -77,7 +77,7 @@ export async function handleTallySyncRoutes(ctx: RouteContext): Promise<boolean>
         return true;
       }
       try {
-        const summary = ingestCsvContent(db, body.entity, body.content, {
+        const summary = await ingestCsvContent(db, body.entity, body.content, {
           companyCode: body.companyCode,
           sourceRef: body.sourceRef || 'api_ingest.csv',
         });
@@ -94,7 +94,7 @@ export async function handleTallySyncRoutes(ctx: RouteContext): Promise<boolean>
         return true;
       }
       try {
-        const summary = ingestTallyXml(db, body.content, {
+        const summary = await ingestTallyXml(db, body.content, {
           companyCode: body.companyCode,
           sourceRef: body.sourceRef || 'api_ingest.xml',
         });
@@ -112,7 +112,7 @@ export async function handleTallySyncRoutes(ctx: RouteContext): Promise<boolean>
       }
       try {
         const xlsxBuf = Buffer.from(body.content, 'base64');
-        const report = ingestXlsxWorkbook(db, xlsxBuf, {
+        const report = await ingestXlsxWorkbook(db, xlsxBuf, {
           companyCode: body.companyCode,
           sourceRef: body.sourceRef || 'api_ingest.xlsx',
         });
@@ -133,7 +133,7 @@ export async function handleTallySyncRoutes(ctx: RouteContext): Promise<boolean>
       return true;
     }
     const body = await readJsonBody<TallyPullBundle>(req);
-    sendJson(req, res, 200, applyIdempotentTallyPull(db, body), config);
+    sendJson(req, res, 200, await applyIdempotentTallyPull(db, body), config);
     return true;
   }
 
@@ -143,7 +143,7 @@ export async function handleTallySyncRoutes(ctx: RouteContext): Promise<boolean>
       return true;
     }
     const limit = Number(url.searchParams.get('limit') || 25);
-    sendJson(req, res, 200, getPendingVouchersForTallyPush(db, limit), config);
+    sendJson(req, res, 200, await getPendingVouchersForTallyPush(db, limit), config);
     return true;
   }
 
@@ -157,14 +157,14 @@ export async function handleTallySyncRoutes(ctx: RouteContext): Promise<boolean>
       sendJson(req, res, 400, { error: 'acks array is required' }, config);
       return true;
     }
-    sendJson(req, res, 200, acknowledgeTallyVoucherPushes(db, body.acks), config);
+    sendJson(req, res, 200, await acknowledgeTallyVoucherPushes(db, body.acks), config);
     return true;
   }
 
   const retryVoucherMatch = /^\/api\/tally\/sync\/retry\/(\d+)$/.exec(pathname);
   if (method === 'POST' && retryVoucherMatch) {
     try {
-      sendJson(req, res, 200, resetVoucherForResync(db, Number(retryVoucherMatch[1])), config);
+      sendJson(req, res, 200, await resetVoucherForResync(db, Number(retryVoucherMatch[1])), config);
     } catch (err) {
       sendJson(req, res, 404, { error: err instanceof Error ? err.message : 'Voucher not found' }, config);
     }
@@ -222,7 +222,7 @@ export async function handleTallySyncRoutes(ctx: RouteContext): Promise<boolean>
       }>;
     }>(req);
 
-    const summary = ingestJsonPayload(
+    const summary = await ingestJsonPayload(
       db,
       {
         company: body.companyName?.trim()
@@ -286,21 +286,19 @@ export async function handleTallySyncRoutes(ctx: RouteContext): Promise<boolean>
   }
 
   if (method === 'GET' && pathname === '/api/sync-logs') {
-    const logs = db.prepare('SELECT * FROM tally_sync_logs ORDER BY id DESC LIMIT 20').all();
+    const logs = await db.queryAll('SELECT * FROM tally_sync_logs ORDER BY id DESC LIMIT 20');
     sendJson(req, res, 200, { logs }, config);
     return true;
   }
 
   if (method === 'GET' && pathname === '/api/activity') {
-    const logs = db
-      .prepare(
-        `SELECT id, module, action, prompt_or_input, output_summary as summary,
-                referenced_entity_type, referenced_entity_id, execution_ms, created_at
-         FROM ai_audit_logs
-         ORDER BY id DESC
-         LIMIT 50`
-      )
-      .all();
+    const logs = await db.queryAll(
+      `SELECT id, module, action, prompt_or_input, output_summary as summary,
+              referenced_entity_type, referenced_entity_id, execution_ms, created_at
+       FROM ai_audit_logs
+       ORDER BY id DESC
+       LIMIT 50`
+    );
     sendJson(req, res, 200, { logs }, config);
     return true;
   }

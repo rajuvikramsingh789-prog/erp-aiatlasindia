@@ -1,5 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { getActiveCompany } from '../../../../database/src/index.ts';
+import { getActiveCompany, type DbClient } from '../../../../database/src/index.ts';
 import { validateIndianGSTIN, type InvoicePayload } from '../../../../tally-connector/src/index.ts';
 import type { AiCitation } from '../aiAssistant.ts';
 import {
@@ -16,8 +15,8 @@ import {
  * matches against existing DB ledgers and stock items, and flags low-confidence
  * or conflicting fields for mandatory user review before committing.
  */
-export function parseRawInvoiceTextToDraft(db: DatabaseSync, rawText: string): ParsedInvoiceDraft {
-  const company = getActiveCompany(db);
+export async function parseRawInvoiceTextToDraft(db: DbClient, rawText: string): Promise<ParsedInvoiceDraft> {
+  const company = await getActiveCompany(db);
   const text = rawText.trim();
   const lines = text
     .split(/\r?\n/)
@@ -52,16 +51,14 @@ export function parseRawInvoiceTextToDraft(db: DatabaseSync, rawText: string): P
 
   if (company && (vendorGstin || vendorName)) {
     const matchedVendor = vendorGstin
-      ? (db
-          .prepare('SELECT id, ledger_name, gstin, state_name FROM ledgers WHERE company_id = ? AND UPPER(gstin) = ? LIMIT 1')
-          .get(company.id, vendorGstin) as
-          | { id: number; ledger_name: string; gstin: string; state_name: string }
-          | undefined)
-      : (db
-          .prepare('SELECT id, ledger_name, gstin, state_name FROM ledgers WHERE company_id = ? AND LOWER(ledger_name) LIKE ? LIMIT 1')
-          .get(company.id, `%${vendorName.toLowerCase()}%`) as
-          | { id: number; ledger_name: string; gstin: string; state_name: string }
-          | undefined);
+      ? await db.queryOne<{ id: number; ledger_name: string; gstin: string; state_name: string }>(
+          'SELECT id, ledger_name, gstin, state_name FROM ledgers WHERE company_id = ? AND UPPER(gstin) = ? LIMIT 1',
+          [company.id, vendorGstin]
+        )
+      : await db.queryOne<{ id: number; ledger_name: string; gstin: string; state_name: string }>(
+          'SELECT id, ledger_name, gstin, state_name FROM ledgers WHERE company_id = ? AND LOWER(ledger_name) LIKE ? LIMIT 1',
+          [company.id, `%${vendorName.toLowerCase()}%`]
+        );
 
     if (matchedVendor) {
       vendorName = matchedVendor.ledger_name;
@@ -114,11 +111,16 @@ export function parseRawInvoiceTextToDraft(db: DatabaseSync, rawText: string): P
     let resolvedRatePct = lineGst;
 
     if (company && resolvedSku) {
-      const dbSku = db
-        .prepare('SELECT id, sku, item_name, hsn_sac, tax_rate FROM inventory_items WHERE company_id = ? AND UPPER(sku) = ? LIMIT 1')
-        .get(company.id, resolvedSku) as
-        | { id: number; sku: string; item_name: string; hsn_sac: string; tax_rate: number }
-        | undefined;
+      const dbSku = await db.queryOne<{
+        id: number;
+        sku: string;
+        item_name: string;
+        hsn_sac: string;
+        tax_rate: number;
+      }>(
+        'SELECT id, sku, item_name, hsn_sac, tax_rate FROM inventory_items WHERE company_id = ? AND UPPER(sku) = ? LIMIT 1',
+        [company.id, resolvedSku]
+      );
       if (dbSku) {
         resolvedSku = dbSku.sku;
         resolvedDesc = dbSku.item_name;
@@ -256,7 +258,7 @@ export function parseRawInvoiceTextToDraft(db: DatabaseSync, rawText: string): P
     paymentTerms: '',
   };
 
-  const extraValidation = evaluateInvoiceValidation(db, invoice);
+  const extraValidation = await evaluateInvoiceValidation(db, invoice);
   validationIssues.push(...extraValidation.issues);
 
   const avgScore = Math.round(fieldConfidences.reduce((s, f) => s + f.confidence, 0) / fieldConfidences.length);
@@ -276,16 +278,16 @@ export function parseRawInvoiceTextToDraft(db: DatabaseSync, rawText: string): P
   };
 }
 
-export function evaluateInvoiceValidation(
-  db: DatabaseSync,
+export async function evaluateInvoiceValidation(
+  db: DbClient,
   invoice: InvoicePayload
-): {
+): Promise<{
   issues: DraftValidationIssue[];
   confidenceScore: number;
   confidenceLevel: 'high' | 'medium' | 'low';
   vendorMatchedInDb: boolean;
-} {
-  const company = getActiveCompany(db);
+}> {
+  const company = await getActiveCompany(db);
   const issues: DraftValidationIssue[] = [];
   const vendorGst = validateIndianGSTIN(invoice.vendorGstin || '');
   const buyerGst = validateIndianGSTIN(invoice.buyerGstin || '');
@@ -344,21 +346,21 @@ export function evaluateInvoiceValidation(
 
   let vendorMatchedInDb = false;
   if (company) {
-    const dup = db
-      .prepare("SELECT id, voucher_date FROM vouchers WHERE company_id = ? AND voucher_type = 'Purchase' AND voucher_number = ? LIMIT 1")
-      .get(company.id, invoice.invoiceNumber) as { id: number; voucher_date: string } | undefined;
+    const dup = await db.queryOne<{ id: number; voucher_date: string }>(
+      "SELECT id, voucher_date FROM vouchers WHERE company_id = ? AND voucher_type = 'Purchase' AND voucher_number = ? LIMIT 1",
+      [company.id, invoice.invoiceNumber]
+    );
     if (dup) {
       issues.push({
         severity: 'warning',
         code: 'DUPLICATE_INVOICE_IN_DB',
-        message: `Purchase #${invoice.invoiceNumber} already exists in SQLite (dated ${dup.voucher_date}); committing will update that record.`,
+        message: `Purchase #${invoice.invoiceNumber} already exists in database (dated ${dup.voucher_date}); committing will update that record.`,
       });
     }
-    const vendorRow = db
-      .prepare('SELECT id FROM ledgers WHERE company_id = ? AND (UPPER(gstin) = ? OR LOWER(ledger_name) = ?) LIMIT 1')
-      .get(company.id, (invoice.vendorGstin || '').toUpperCase(), (invoice.vendorName || '').toLowerCase()) as
-      | { id: number }
-      | undefined;
+    const vendorRow = await db.queryOne<{ id: number }>(
+      'SELECT id FROM ledgers WHERE company_id = ? AND (UPPER(gstin) = ? OR LOWER(ledger_name) = ?) LIMIT 1',
+      [company.id, (invoice.vendorGstin || '').toUpperCase(), (invoice.vendorName || '').toLowerCase()]
+    );
     vendorMatchedInDb = Boolean(vendorRow);
     if (!vendorMatchedInDb && invoice.vendorName) {
       issues.push({

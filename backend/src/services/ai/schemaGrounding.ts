@@ -1,35 +1,34 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { getActiveCompany } from '../../../../database/src/index.ts';
+import {
+  getActiveCompany,
+  listTableColumns,
+  listUserTables,
+  type DbClient,
+} from '../../../../database/src/index.ts';
 import type { GroundedSchemaMetadata, GroundedTableSchema } from './types.ts';
 
 /**
- * Introspects live SQLite tables, columns, and row counts to ground AI retrieval
+ * Introspects live database tables, columns, and row counts to ground AI retrieval
  * exclusively in verified database schema metadata and actual stored records.
  */
-export function getGroundedSchemaMetadata(db: DatabaseSync): GroundedSchemaMetadata {
-  const company = getActiveCompany(db);
-  const tableRows = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC")
-    .all() as Array<{ name: string }>;
+export async function getGroundedSchemaMetadata(db: DbClient): Promise<GroundedSchemaMetadata> {
+  const company = await getActiveCompany(db);
+  const tableNames = await listUserTables(db);
 
-  const tables: GroundedTableSchema[] = tableRows.map(({ name }) => {
+  const tables: GroundedTableSchema[] = [];
+  for (const name of tableNames) {
     const safeIdent = `"${name.replace(/"/g, '""')}"`;
-    const rowCount = (db.prepare(`SELECT COUNT(*) as cnt FROM ${safeIdent}`).get() as { cnt: number }).cnt;
-    const colRows = db.prepare(`PRAGMA table_info(${safeIdent})`).all() as Array<{
-      name: string;
-      type: string;
-      notnull: number;
-    }>;
-    return {
+    const countRow = await db.queryOne<{ cnt: number }>(`SELECT COUNT(*) as cnt FROM ${safeIdent}`);
+    const cols = await listTableColumns(db, name);
+    tables.push({
       name,
-      rowCount,
-      columns: colRows.map((c) => ({ name: c.name, type: c.type, notnull: c.notnull === 1 })),
-    };
-  });
+      rowCount: Number(countRow?.cnt ?? 0),
+      columns: cols.map((c) => ({ name: c.name, type: c.type, notnull: c.notNull })),
+    });
+  }
 
   return {
     grounded: true,
-    databaseEngine: 'SQLite WAL',
+    databaseEngine: db.dialect === 'postgres' ? 'PostgreSQL' : 'SQLite WAL',
     activeCompany: company
       ? {
           id: company.id,

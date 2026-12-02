@@ -263,6 +263,7 @@ export interface BackendHealth {
   environment: string;
   publicDomain: string;
   database: string;
+  databaseDialect?: 'sqlite' | 'postgres';
   databaseConnected?: boolean;
   databaseFile?: string;
   copilotReady?: boolean;

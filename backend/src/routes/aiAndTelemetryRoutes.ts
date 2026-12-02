@@ -23,32 +23,39 @@ import {
 export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boolean> {
   const { req, res, url, method, pathname, db, config, tallyClient, usersExist, authEnforced, authUser } = ctx;
 
-  // Health & System Telemetry (verifies live SQLite connectivity & query execution)
+  // Health & System Telemetry (verifies live PostgreSQL/SQLite connectivity & query execution)
   if (method === 'GET' && pathname === '/api/health') {
     const databaseFile =
-      config.databasePath === ':memory:' ? ':memory:' : path.basename(config.databasePath || 'erp_atlas.db');
+      db.dialect === 'postgres'
+        ? 'postgresql'
+        : config.databasePath === ':memory:'
+        ? ':memory:'
+        : path.basename(config.databasePath || 'erp_atlas.db');
+    const engineLabel = db.dialect === 'postgres' ? 'PostgreSQL (Connected)' : 'SQLite WAL (Connected)';
     try {
-      const pingRow = db.prepare('SELECT 1 as ok').get() as { ok?: number } | undefined;
-      if (pingRow?.ok !== 1) {
-        throw new Error('SQLite connectivity probe did not return 1');
+      const pingRow = await db.queryOne<{ ok?: number }>('SELECT 1 as ok');
+      if (Number(pingRow?.ok) !== 1) {
+        throw new Error('Database connectivity probe did not return 1');
       }
-      const skuCount = (db.prepare('SELECT COUNT(*) as cnt FROM inventory_items').get() as { cnt: number }).cnt;
-      const debtorCount = (
-        db.prepare("SELECT COUNT(*) as cnt FROM ledgers WHERE ledger_group = 'Sundry Debtors'").get() as { cnt: number }
-      ).cnt;
-      const invoiceCount = (
-        db.prepare("SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_type IN ('Purchase', 'Sales')").get() as {
-          cnt: number;
-        }
-      ).cnt;
-      const gstrCount = (
-        db.prepare("SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_type = 'Purchase'").get() as { cnt: number }
-      ).cnt;
-      const godownCount = (db.prepare('SELECT COUNT(*) as cnt FROM godowns').get() as { cnt: number }).cnt;
-      const movementCount = (db.prepare('SELECT COUNT(*) as cnt FROM stock_movements').get() as { cnt: number }).cnt;
-      const auditCount = (db.prepare('SELECT COUNT(*) as cnt FROM audit_bookings').get() as { cnt: number }).cnt;
-      const roiCount = (db.prepare('SELECT COUNT(*) as cnt FROM roi_assessments').get() as { cnt: number }).cnt;
-      const company = getActiveCompany(db);
+      const skuCount = (await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM inventory_items'))?.cnt ?? 0;
+      const debtorCount =
+        (await db.queryOne<{ cnt: number }>("SELECT COUNT(*) as cnt FROM ledgers WHERE ledger_group = 'Sundry Debtors'"))
+          ?.cnt ?? 0;
+      const invoiceCount =
+        (
+          await db.queryOne<{ cnt: number }>(
+            "SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_type IN ('Purchase', 'Sales')"
+          )
+        )?.cnt ?? 0;
+      const gstrCount =
+        (await db.queryOne<{ cnt: number }>("SELECT COUNT(*) as cnt FROM vouchers WHERE voucher_type = 'Purchase'"))
+          ?.cnt ?? 0;
+      const godownCount = (await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM godowns'))?.cnt ?? 0;
+      const movementCount =
+        (await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM stock_movements'))?.cnt ?? 0;
+      const auditCount = (await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM audit_bookings'))?.cnt ?? 0;
+      const roiCount = (await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM roi_assessments'))?.cnt ?? 0;
+      const company = await getActiveCompany(db);
 
       sendJson(
         req,
@@ -59,7 +66,8 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
           service: 'erp.aiatlasindia.com API',
           environment: config.nodeEnv,
           publicDomain: config.publicDomain,
-          database: 'SQLite WAL (Connected)',
+          database: engineLabel,
+          databaseDialect: db.dialect,
           databaseConnected: true,
           databaseFile,
           copilotReady: true,
@@ -106,12 +114,13 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
           service: 'erp.aiatlasindia.com API',
           environment: config.nodeEnv,
           publicDomain: config.publicDomain,
-          database: 'SQLite Connection Failed',
+          database: db.dialect === 'postgres' ? 'PostgreSQL Connection Failed' : 'SQLite Connection Failed',
+          databaseDialect: db.dialect,
           databaseConnected: false,
           databaseFile,
           copilotReady: false,
           tallyEndpoint: tallyClient.endpoint,
-          error: 'Database connectivity check failed. Verify SQLite storage and migrations.',
+          error: 'Database connectivity check failed. Verify database connection and migrations.',
           code: 'DATABASE_ERROR',
           company: null,
           counts: null,
@@ -123,9 +132,9 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
     return true;
   }
 
-  // Grounded SQLite Schema Metadata for AI Retrieval
+  // Grounded Schema Metadata for AI Retrieval
   if (method === 'GET' && pathname === '/api/ai/schema') {
-    sendJson(req, res, 200, getAiSchemaMetadata(db), config);
+    sendJson(req, res, 200, await getAiSchemaMetadata(db), config);
     return true;
   }
 
@@ -138,11 +147,18 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
       return true;
     }
     try {
-      sendJson(req, res, 200, processCopilotQuery(db, queryText), config);
+      sendJson(req, res, 200, await processCopilotQuery(db, queryText), config);
     } catch (err) {
       const code = (err as { code?: string } | null)?.code || '';
       const message = err instanceof Error ? err.message : String(err);
-      const isDbError = code.startsWith('ERR_SQLITE') || message.toLowerCase().includes('sqlite') || message.toLowerCase().includes('database');
+      const isDbError =
+        code.startsWith('ERR_SQLITE') ||
+        code === 'ECONNREFUSED' ||
+        code === 'ENOTFOUND' ||
+        /^(08|28|3D|57)/.test(code) ||
+        message.toLowerCase().includes('sqlite') ||
+        message.toLowerCase().includes('postgres') ||
+        message.toLowerCase().includes('database');
       logger.error('copilot_query_failed', {
         requestId: ctx.requestId,
         code: isDbError ? 'DATABASE_ERROR' : 'AI_ENGINE_ERROR',
@@ -192,7 +208,7 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
       return true;
     }
     try {
-      const draft = draftVoucherAndLedgerProposal(db, {
+      const draft = await draftVoucherAndLedgerProposal(db, {
         instruction: body.instruction,
         voucherType: body.voucherType,
         voucherNumber: body.voucherNumber,
@@ -251,7 +267,7 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
     const surge = url.searchParams.get('surge') === 'true';
     const category = url.searchParams.get('category') || 'All';
     const windowDays = Math.min(365, Math.max(7, Number(url.searchParams.get('windowDays') || 90)));
-    const items = computeInventoryPredictions(db, surge, category, windowDays);
+    const items = await computeInventoryPredictions(db, surge, category, windowDays);
 
     const criticalCount = items.filter((s) => s.status === 'critical').length;
     const reorderCount = items.filter((s) => s.status === 'reorder').length;
@@ -303,30 +319,33 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
 
     const assessmentRef = `ROI-${Date.now().toString(36).toUpperCase()}`;
     const createdAt = new Date().toISOString();
-    const companyId = getActiveCompany(db)?.id ?? null;
+    const companyId = (await getActiveCompany(db))?.id ?? null;
 
-    db.prepare(`
+    await db.execute(
+      `
       INSERT INTO roi_assessments (
         company_id, assessment_ref, monthly_invoices, active_skus, manual_hours_per_week,
         inventory_holding_lakhs, annual_hours_saved, unlocked_capital_lakhs,
         total_annual_value, payback_months, recommended_tier, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      companyId,
-      assessmentRef,
-      metrics.monthlyInvoices,
-      metrics.activeSKUs,
-      metrics.manualHoursPerWeek,
-      metrics.inventoryHoldingLakhs,
-      metrics.annualHoursSaved,
-      metrics.unlockedCapitalLakhs,
-      metrics.totalAnnualValue,
-      metrics.paybackMonths,
-      metrics.recommendedStack.tier,
-      createdAt
+    `,
+      [
+        companyId,
+        assessmentRef,
+        metrics.monthlyInvoices,
+        metrics.activeSKUs,
+        metrics.manualHoursPerWeek,
+        metrics.inventoryHoldingLakhs,
+        metrics.annualHoursSaved,
+        metrics.unlockedCapitalLakhs,
+        metrics.totalAnnualValue,
+        metrics.paybackMonths,
+        metrics.recommendedStack.tier,
+        createdAt,
+      ]
     );
 
-    recordAiAuditLog(db, {
+    await recordAiAuditLog(db, {
       companyId,
       userId: authUser?.sub ?? null,
       module: 'roi_estimator',
@@ -341,7 +360,7 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
   }
 
   if (method === 'GET' && pathname === '/api/roi/assessments') {
-    const assessments = db.prepare('SELECT * FROM roi_assessments ORDER BY id DESC LIMIT 5').all();
+    const assessments = await db.queryAll('SELECT * FROM roi_assessments ORDER BY id DESC LIMIT 5');
     sendJson(req, res, 200, { assessments }, config);
     return true;
   }
@@ -366,28 +385,31 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
     const bookingRef = `AUD-${Math.floor(100000 + Math.random() * 900000)}`;
     const readinessScore = body.erpSystem?.includes('TallyPrime') ? 96 : body.erpSystem?.includes('SAP') ? 94 : 91;
     const createdAt = new Date().toISOString();
-    const companyId = getActiveCompany(db)?.id ?? null;
+    const companyId = (await getActiveCompany(db))?.id ?? null;
 
-    db.prepare(`
+    await db.execute(
+      `
       INSERT INTO audit_bookings (
         company_id, booking_ref, full_name, company_name, role, erp_system,
         primary_goal, phone, email, readiness_score, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      companyId,
-      bookingRef,
-      body.fullName.trim(),
-      body.companyName.trim(),
-      body.role || 'Financial Controller / CA',
-      body.erpSystem || 'TallyPrime 4.x / 5.x',
-      body.primaryGoal || 'Automate Invoice Entry to Tally Vouchers',
-      body.phone || '',
-      body.email.trim(),
-      readinessScore,
-      createdAt
+    `,
+      [
+        companyId,
+        bookingRef,
+        body.fullName.trim(),
+        body.companyName.trim(),
+        body.role || 'Financial Controller / CA',
+        body.erpSystem || 'TallyPrime 4.x / 5.x',
+        body.primaryGoal || 'Automate Invoice Entry to Tally Vouchers',
+        body.phone || '',
+        body.email.trim(),
+        readinessScore,
+        createdAt,
+      ]
     );
 
-    recordAiAuditLog(db, {
+    await recordAiAuditLog(db, {
       companyId,
       userId: authUser?.sub ?? null,
       module: 'audit_booking',
@@ -416,9 +438,9 @@ export async function handleAiAndTelemetryRoutes(ctx: RouteContext): Promise<boo
   }
 
   if (method === 'GET' && pathname === '/api/audits') {
-    const bookings = db
-      .prepare('SELECT booking_ref, company_name, erp_system, readiness_score, created_at FROM audit_bookings ORDER BY id DESC LIMIT 5')
-      .all();
+    const bookings = await db.queryAll(
+      'SELECT booking_ref, company_name, erp_system, readiness_score, created_at FROM audit_bookings ORDER BY id DESC LIMIT 5'
+    );
     sendJson(req, res, 200, { bookings }, config);
     return true;
   }

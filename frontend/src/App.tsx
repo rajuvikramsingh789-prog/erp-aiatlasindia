@@ -116,6 +116,7 @@ export const App: React.FC = () => {
         authRequired={authStatus?.authEnabled ?? false}
         backendConnected={Boolean(backendHealth)}
         databaseConnected={Boolean(backendHealth && backendHealth.databaseConnected !== false)}
+        databaseDialect={backendHealth?.databaseDialect}
       />
 
       <main className="flex-1">

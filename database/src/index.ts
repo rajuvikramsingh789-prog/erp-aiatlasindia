@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { PgDbClient, SqliteDbClient, type DbClient, type DbDialect } from './dbClient.ts';
 import { runMigrations, type MigrationResult } from './migrator.ts';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -9,11 +10,13 @@ const DATABASE_ROOT = path.resolve(MODULE_DIR, '..');
 const DEFAULT_DB_PATH = path.join(DATABASE_ROOT, 'data', 'erp_atlas.db');
 
 export interface DatabaseHandle {
-  db: DatabaseSync;
+  db: DbClient;
+  dialect: DbDialect;
   dbPath: string;
   migrations: MigrationResult;
 }
 
+export * from './dbClient.ts';
 export * from './migrator.ts';
 export * from './gst.ts';
 export * from './repositories.ts';
@@ -21,6 +24,11 @@ export * from './syncRepository.ts';
 export * from './ingest.ts';
 export * from './xlsxReader.ts';
 export * from './xlsxIngest.ts';
+
+export function isPostgresConnectionString(value?: string): boolean {
+  const trimmed = (value || '').trim().toLowerCase();
+  return trimmed.startsWith('postgres://') || trimmed.startsWith('postgresql://');
+}
 
 /**
  * Resolves the target SQLite file path from environment or default workspace path.
@@ -37,10 +45,26 @@ export function resolveDatabasePath(explicitPath?: string): string {
 }
 
 /**
- * Opens a SQLite connection, enables foreign keys & WAL mode, and runs pending migrations.
+ * Opens either PostgreSQL (when target/DATABASE_URL is a postgres:// URL) or SQLite (node:sqlite),
+ * configures foreign keys / pool, and runs pending migrations.
  */
-export function openDatabase(explicitPath?: string): DatabaseHandle {
-  const dbPath = resolveDatabasePath(explicitPath);
+export async function openDatabase(explicitTarget?: string): Promise<DatabaseHandle> {
+  const explicit = explicitTarget?.trim();
+  const envPostgresUrl = process.env.DATABASE_URL?.trim();
+
+  if (isPostgresConnectionString(explicit)) {
+    const db = new PgDbClient(explicit!);
+    const migrations = await runMigrations(db);
+    return { db, dialect: 'postgres', dbPath: 'postgresql', migrations };
+  }
+
+  if (!explicit && isPostgresConnectionString(envPostgresUrl)) {
+    const db = new PgDbClient(envPostgresUrl!);
+    const migrations = await runMigrations(db);
+    return { db, dialect: 'postgres', dbPath: 'postgresql', migrations };
+  }
+
+  const dbPath = resolveDatabasePath(explicit);
   if (dbPath !== ':memory:') {
     const dir = path.dirname(dbPath);
     if (!fs.existsSync(dir)) {
@@ -48,39 +72,43 @@ export function openDatabase(explicitPath?: string): DatabaseHandle {
     }
   }
 
-  const db = new DatabaseSync(dbPath);
-  const migrations = runMigrations(db);
-  return { db, dbPath, migrations };
+  const rawDb = new DatabaseSync(dbPath);
+  const db = new SqliteDbClient(rawDb);
+  const migrations = await runMigrations(db);
+  return { db, dialect: 'sqlite', dbPath, migrations };
 }
 
-let sharedHandle: DatabaseHandle | null = null;
+let sharedHandlePromise: Promise<DatabaseHandle> | null = null;
 
 /**
- * Returns the lazily-initialized shared SQLite connection for the backend API.
+ * Returns the lazily-initialized shared database client for the backend API.
  */
-export function getDatabase(): DatabaseSync {
-  if (!sharedHandle) {
-    sharedHandle = openDatabase();
+export async function getDatabase(): Promise<DbClient> {
+  if (!sharedHandlePromise) {
+    sharedHandlePromise = openDatabase();
   }
-  return sharedHandle.db;
+  const handle = await sharedHandlePromise;
+  return handle.db;
 }
 
 /**
- * Returns the active database file path.
+ * Returns the active database path or dialect identifier.
  */
-export function getActiveDatabasePath(): string {
-  if (!sharedHandle) {
-    sharedHandle = openDatabase();
+export async function getActiveDatabasePath(): Promise<string> {
+  if (!sharedHandlePromise) {
+    sharedHandlePromise = openDatabase();
   }
-  return sharedHandle.dbPath;
+  const handle = await sharedHandlePromise;
+  return handle.dbPath;
 }
 
 /**
  * Closes the shared database handle.
  */
-export function closeDatabase(): void {
-  if (sharedHandle) {
-    sharedHandle.db.close();
-    sharedHandle = null;
+export async function closeDatabase(): Promise<void> {
+  if (sharedHandlePromise) {
+    const handle = await sharedHandlePromise;
+    await handle.db.close();
+    sharedHandlePromise = null;
   }
 }

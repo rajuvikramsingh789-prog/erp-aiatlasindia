@@ -1,5 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { getTallySyncDashboard } from '../../../database/src/index.ts';
+import { getTallySyncDashboard, type DbClient } from '../../../database/src/index.ts';
 import type { TallyConnectorClient, TallyPingResult } from '../../../tally-connector/src/index.ts';
 import {
   getGroundedSchemaMetadata,
@@ -11,16 +10,16 @@ import { computeInventoryIntelligence } from './inventoryIntelligence.ts';
 
 export type { CopilotQueryPayload, GroundedSchemaMetadata };
 
-export function getAiSchemaMetadata(db: DatabaseSync): GroundedSchemaMetadata {
+export async function getAiSchemaMetadata(db: DbClient): Promise<GroundedSchemaMetadata> {
   return getGroundedSchemaMetadata(db);
 }
 
 export async function getGroundedTallySyncOverview(
-  db: DatabaseSync,
+  db: DbClient,
   tallyClient: TallyConnectorClient,
   options?: { probeTally?: boolean }
-): Promise<ReturnType<typeof getTallySyncDashboard> & { tallyServer?: TallyPingResult }> {
-  const dashboard = getTallySyncDashboard(db);
+): Promise<Awaited<ReturnType<typeof getTallySyncDashboard>> & { tallyServer?: TallyPingResult }> {
+  const dashboard = await getTallySyncDashboard(db);
   if (options?.probeTally) {
     const tallyServer = await tallyClient.ping();
     return { ...dashboard, tallyServer };
@@ -28,12 +27,12 @@ export async function getGroundedTallySyncOverview(
   return dashboard;
 }
 
-export function processCopilotQuery(db: DatabaseSync, queryText: string): CopilotQueryPayload {
+export async function processCopilotQuery(db: DbClient, queryText: string): Promise<CopilotQueryPayload> {
   return processGroundedCopilotQuery(db, queryText);
 }
 
-export function computeInventoryPredictions(
-  db: DatabaseSync,
+export async function computeInventoryPredictions(
+  db: DbClient,
   demandSurgeActive: boolean,
   category: string = 'All',
   lookbackDays: number = 90

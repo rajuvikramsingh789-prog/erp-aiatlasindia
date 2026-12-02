@@ -61,7 +61,7 @@ export const Hero: React.FC<HeroProps> = ({
               Built for Indian SMEs &amp; Chartered Accountants
             </span>
             <span className="text-charcoal-muted font-normal hidden sm:inline">
-              | TallyPrime 4.0+ &amp; SQLite Grounded AI
+              | TallyPrime 4.0+ &amp; Grounded ERP AI
             </span>
           </div>
         </div>
@@ -169,7 +169,7 @@ export const Hero: React.FC<HeroProps> = ({
                         : isDbConnected
                         ? 'Database connected — onboard a company to begin'
                         : isBackendOnline
-                        ? 'Backend online — SQLite database disconnected'
+                        ? 'Backend online — database disconnected'
                         : 'Backend / database offline'}
                     </p>
                   </div>
@@ -225,7 +225,7 @@ export const Hero: React.FC<HeroProps> = ({
                   message={
                     healthError ||
                     (isBackendOnline
-                      ? 'The Node.js API responded, but the SQLite database query failed.'
+                      ? 'The Node.js API responded, but the database query failed.'
                       : 'Could not reach the Node.js ERP backend API server.')
                   }
                   onRetry={onRetryHealth ? () => void onRetryHealth() : undefined}
@@ -243,7 +243,7 @@ export const Hero: React.FC<HeroProps> = ({
 
                   {isDatabaseEmpty && (
                     <div className="p-2.5 rounded-lg bg-amber-tint/70 border border-amber/30 text-[11px] text-amber-deep">
-                      SQLite database is connected cleanly, with 0 records imported yet. Import Tally XML or Excel data in Workspace.
+                      Database is connected cleanly, with 0 records imported yet. Import Tally XML or Excel data in Workspace.
                     </div>
                   )}
 

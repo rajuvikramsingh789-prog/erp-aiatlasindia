@@ -9,7 +9,7 @@ Complete step-by-step guide to deploy **AI Atlas India ERP** (`frontend`, `backe
 - **Domain**: `https://erp.aiatlasindia.com`
 - **Runtime**: **Node.js >= 24** (native TypeScript execution + built-in `node:sqlite` + built-in `node:crypto`/`node:http`). Verify with `node -v`.
 - **Reverse Proxy**: Nginx + Let's Encrypt Certbot TLS 1.2/1.3.
-- **Database**: SQLite in WAL mode (single-instance backend process only so write locks remain serialized).
+- **Database**: **PostgreSQL** (`DATABASE_URL` via `pg` for cloud hosting such as Neon Free Tier / Render Free Web Service with zero paid disk) or **SQLite in WAL mode** (local development default when `DATABASE_URL` is unset).
 - **On-Premise Tally Bridge**: Runs on the Windows machine hosting TallyPrime XML Server (`http://127.0.0.1:9000`) and pushes/pulls over HTTPS to `https://erp.aiatlasindia.com/api/tally/sync/*` using shared token authentication.
 
 ---
@@ -96,21 +96,33 @@ sudo chown -R erp:erp /opt/erp-aiatlasindia /var/lib/erp-aiatlasindia
 
 Choose **either** `systemd` (recommended on Ubuntu/Debian VPS), **PM2**, **Docker**, or the **Render Blueprint** (`render.yaml`, which mounts a persistent disk at `/var/lib/erp-aiatlasindia` and sets `HOST=0.0.0.0`).
 
-### Option C: Render / Docker Container (Persistent Volume + Separate Vercel Frontend)
+### Option C: Free Cloud Hosting — Render Free Web Service + Neon Free PostgreSQL (\$0/mo) + Vercel Frontend
 
-If deploying the frontend separately on **Vercel** (`https://erp-aiatlasindia.vercel.app`) and the persistent backend on **Render** (`render.yaml`) or any Docker host:
+`render.yaml` is pre-configured with `plan: free` and **no paid Render Persistent Disk** by using `DATABASE_URL` (PostgreSQL).
 
-1. Deploy `render.yaml` (single Web Service instance `numInstances: 1` with persistent disk `/var/lib/erp-aiatlasindia` and `HOST=0.0.0.0`), or run Docker with a named persistent volume:
+1. **Create a free PostgreSQL database** (for example, on **Neon** Free Tier) and copy your `postgresql://...?sslmode=require` connection string.
+2. **Transfer existing local SQLite data (optional, after verifying `DATABASE_URL`)**:
+   ```powershell
+   $env:DATABASE_URL = "postgresql://user:pass@ep-example.aws.neon.tech/neondb?sslmode=require"
+   npm run db:migrate:pg
+   ```
+   This reads local `database/data/erp_atlas.db` **read-only**, applies PostgreSQL migrations `001`–`004`, copies your real `Av Hardware` records idempotently (`ON CONFLICT DO NOTHING`), and resets PostgreSQL `SERIAL` sequences.
+3. **Deploy backend on Render** (`render.yaml`, `plan: free`):
+   - Set `DATABASE_URL` in Render Environment Variables.
+   - Ensure `CORS_ALLOWED_ORIGINS` includes your Vercel URL (`https://erp-aiatlasindia.vercel.app`) and custom domain.
+4. **Point Vercel frontend to Render backend**:
+   - Set `VITE_API_BASE_URL` in **Vercel Project Settings -> Environment Variables -> Production** to your Render `https://...onrender.com` URL (or `https://erp.aiatlasindia.com` if proxied) and redeploy Vercel.
+
+> **Docker with Persistent SQLite Volume (Self-Hosted Alternative)**:
    ```bash
    docker build -t erp-aiatlasindia .
    docker run -d --name erp-aiatlasindia-api -p 3001:3001 \
      -v erp_sqlite_data:/var/lib/erp-aiatlasindia \
+     -e DATABASE_PATH="/var/lib/erp-aiatlasindia/erp_atlas.db" \
      -e AUTH_JWT_SECRET="<96-hex>" -e TALLY_SYNC_SECRET="<64-hex>" \
      -e CORS_ALLOWED_ORIGINS="https://erp.aiatlasindia.com,https://www.erp.aiatlasindia.com,https://erp-aiatlasindia.vercel.app" \
      erp-aiatlasindia
    ```
-2. Point `erp.aiatlasindia.com` CNAME/A record to the deployed backend service (or set `VITE_API_BASE_URL` in **Vercel Project Settings -> Environment Variables -> Production** to your backend HTTPS URL and redeploy Vercel).
-3. Copy your existing `database/data/erp_atlas.db` to `/var/lib/erp-aiatlasindia/erp_atlas.db` (preserving `Av Hardware` records) or import via authenticated `POST /api/ingest`.
 
 ### Option A: systemd Service (Recommended on VPS)
 

@@ -2,10 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DbClient } from './dbClient.ts';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const MIGRATIONS_DIR = path.resolve(MODULE_DIR, '..', 'migrations');
+export const PG_MIGRATIONS_DIR = path.resolve(MODULE_DIR, '..', 'migrations', 'pg');
 
 export interface MigrationResult {
   applied: string[];
@@ -18,42 +19,52 @@ interface AppliedMigrationRow {
 }
 
 /**
- * Runs all pending SQL migrations in database/migrations/ sequentially inside transactions.
+ * Runs all pending SQL migrations sequentially inside transactions for SQLite or PostgreSQL.
  */
-export function runMigrations(db: DatabaseSync, migrationsDir = MIGRATIONS_DIR): MigrationResult {
-  db.exec(`
-    PRAGMA foreign_keys = ON;
-    PRAGMA journal_mode = WAL;
+export async function runMigrations(db: DbClient, migrationsDir?: string): Promise<MigrationResult> {
+  const targetDir = migrationsDir ?? (db.dialect === 'postgres' ? PG_MIGRATIONS_DIR : MIGRATIONS_DIR);
 
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      version TEXT UNIQUE NOT NULL,
-      name TEXT NOT NULL,
-      checksum TEXT NOT NULL,
-      applied_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-  `);
+  if (db.dialect === 'postgres') {
+    await db.execRaw(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        id SERIAL PRIMARY KEY,
+        version TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        checksum TEXT NOT NULL,
+        applied_at TEXT NOT NULL DEFAULT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+      );
+    `);
+  } else {
+    await db.execRaw(`
+      PRAGMA foreign_keys = ON;
+      PRAGMA journal_mode = WAL;
+
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        checksum TEXT NOT NULL,
+        applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+  }
 
   const files = fs
-    .readdirSync(migrationsDir)
+    .readdirSync(targetDir)
     .filter((f) => f.endsWith('.sql'))
     .sort((a, b) => a.localeCompare(b));
 
-  const appliedRows = db
-    .prepare('SELECT version, checksum FROM schema_migrations')
-    .all() as unknown as AppliedMigrationRow[];
+  const appliedRows = await db.queryAll<AppliedMigrationRow>(
+    'SELECT version, checksum FROM schema_migrations'
+  );
   const appliedMap = new Map(appliedRows.map((r) => [r.version, r.checksum]));
 
   const applied: string[] = [];
   const skipped: string[] = [];
 
-  const insertMigration = db.prepare(
-    'INSERT INTO schema_migrations (version, name, checksum) VALUES (?, ?, ?)'
-  );
-
   for (const filename of files) {
     const version = filename.split('_')[0];
-    const fullPath = path.join(migrationsDir, filename);
+    const fullPath = path.join(targetDir, filename);
     const sql = fs.readFileSync(fullPath, 'utf-8');
     const checksum = crypto.createHash('sha256').update(sql).digest('hex');
 
@@ -68,16 +79,14 @@ export function runMigrations(db: DatabaseSync, migrationsDir = MIGRATIONS_DIR):
       continue;
     }
 
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      db.exec(sql);
-      insertMigration.run(version, filename, checksum);
-      db.exec('COMMIT;');
-      applied.push(filename);
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
-    }
+    await db.transaction(async (tx) => {
+      await tx.execRaw(sql);
+      await tx.execute(
+        'INSERT INTO schema_migrations (version, name, checksum) VALUES (?, ?, ?)',
+        [version, filename, checksum]
+      );
+    });
+    applied.push(filename);
   }
 
   return { applied, skipped };

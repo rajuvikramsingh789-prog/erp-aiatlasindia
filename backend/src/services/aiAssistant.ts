@@ -1,5 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { getActiveCompany, recordAiAuditLog } from '../../../database/src/index.ts';
+import { getActiveCompany, recordAiAuditLog, type DbClient } from '../../../database/src/index.ts';
 import {
   handleExecutiveOverview,
   handleLedgerQuery,
@@ -33,17 +32,20 @@ export type {
 export { getGroundedSchemaMetadata };
 
 /**
- * Routes natural-language ERP queries through strictly grounded, parameterized SQLite handlers
+ * Routes natural-language ERP queries through strictly grounded, parameterized SQL handlers
  * and records every query + citation count into ai_audit_logs.
  */
-export function processGroundedCopilotQuery(db: DatabaseSync, queryText: string): CopilotQueryPayload {
+export async function processGroundedCopilotQuery(
+  db: DbClient,
+  queryText: string
+): Promise<CopilotQueryPayload> {
   const startedAt = Date.now();
   const lower = queryText.toLowerCase();
-  const company = getActiveCompany(db);
+  const company = await getActiveCompany(db);
 
   if (!company) {
     const executionMs = Math.max(1, Date.now() - startedAt);
-    recordAiAuditLog(db, {
+    await recordAiAuditLog(db, {
       companyId: null,
       module: 'ai_assistant',
       action: 'query_no_company',
@@ -74,13 +76,13 @@ export function processGroundedCopilotQuery(db: DatabaseSync, queryText: string)
   let response: DraftPayload;
 
   if (lower.includes('reminder') || lower.includes('whatsapp') || lower.includes('email') || lower.includes('follow up') || lower.includes('followup')) {
-    response = handleReminderDraft(db, company, queryText);
+    response = await handleReminderDraft(db, company, queryText);
   } else if (lower.includes('margin') || lower.includes('q3') || lower.includes('q4')) {
-    response = handleSkuMarginQuery(db, company, queryText);
+    response = await handleSkuMarginQuery(db, company, queryText);
   } else if (lower.includes('gst') || lower.includes('gstr') || lower.includes('itc') || lower.includes('cgst') || lower.includes('sgst') || lower.includes('igst') || lower.includes('tax')) {
-    response = handleGstQuery(db, company, queryText);
+    response = await handleGstQuery(db, company, queryText);
   } else if (lower.includes('movement') || lower.includes('inward') || lower.includes('outward') || lower.includes('transfer') || lower.includes('dispatch')) {
-    response = handleStockMovementsQuery(db, company, queryText);
+    response = await handleStockMovementsQuery(db, company, queryText);
   } else if (
     lower.includes('sales') ||
     lower.includes('purchase') ||
@@ -92,7 +94,7 @@ export function processGroundedCopilotQuery(db: DatabaseSync, queryText: string)
     lower.includes('journal') ||
     lower.includes('invoice')
   ) {
-    response = handleVoucherAggregationQuery(db, company, queryText);
+    response = await handleVoucherAggregationQuery(db, company, queryText);
   } else if (
     lower.includes('dead') ||
     lower.includes('overstock') ||
@@ -105,14 +107,14 @@ export function processGroundedCopilotQuery(db: DatabaseSync, queryText: string)
     lower.includes('insufficient') ||
     lower.includes('velocity')
   ) {
-    response = handleInventoryIntelQuery(db, company, queryText);
+    response = await handleInventoryIntelQuery(db, company, queryText);
   } else if (
     lower.includes('overview') ||
     lower.includes('snapshot') ||
     lower.includes('dashboard') ||
     lower.includes('summary')
   ) {
-    response = handleExecutiveOverview(db, company, queryText);
+    response = await handleExecutiveOverview(db, company, queryText);
   } else if (
     lower.includes('debtor') ||
     lower.includes('creditor') ||
@@ -127,13 +129,13 @@ export function processGroundedCopilotQuery(db: DatabaseSync, queryText: string)
     lower.includes('supplier') ||
     lower.includes('customer')
   ) {
-    response = handleLedgerQuery(db, company, queryText);
+    response = await handleLedgerQuery(db, company, queryText);
   } else {
-    response = handleGeneralSearch(db, company, queryText);
+    response = await handleGeneralSearch(db, company, queryText);
   }
 
   const executionMs = Math.max(1, Date.now() - startedAt);
-  recordAiAuditLog(db, {
+  await recordAiAuditLog(db, {
     companyId: company.id,
     module: 'ai_assistant',
     action: response.category,

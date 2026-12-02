@@ -2,7 +2,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDatabase } from '../../database/src/index.ts';
+import { openDatabase, type DbClient } from '../../database/src/index.ts';
 import { TallyConnectorClient } from '../../tally-connector/src/index.ts';
 import {
   buildCorsHeaders,
@@ -120,16 +120,17 @@ export async function handleApiRequest(
       if (!authUser) {
         return sendJson(req, res, 401, { error: 'Invalid or expired authentication token', requestId }, config);
       }
-      const dbUser = db
-        .prepare('SELECT id, is_active FROM users WHERE id = ?')
-        .get(authUser.sub) as { id: number; is_active: number } | undefined;
+      const dbUser = await db.queryOne<{ id: number; is_active: number }>(
+        'SELECT id, is_active FROM users WHERE id = ?',
+        [authUser.sub]
+      );
       if (!dbUser || dbUser.is_active !== 1) {
         return sendJson(req, res, 401, { error: 'User account is disabled or no longer exists', requestId }, config);
       }
       meta.user = authUser;
     }
 
-    const usersExist = hasRegisteredUsers(db);
+    const usersExist = await hasRegisteredUsers(db);
     const authEnforced = config.authRequired || usersExist;
 
     // 3. Role-Based Access Control gate
@@ -215,7 +216,11 @@ export async function handleApiRequest(
     const errMsg = err instanceof Error ? err.message : String(err);
     const isDbError =
       errCode.startsWith('ERR_SQLITE') ||
+      errCode === 'ECONNREFUSED' ||
+      errCode === 'ENOTFOUND' ||
+      /^(08|28|3D|57)/.test(errCode) ||
       errMsg.toLowerCase().includes('sqlite') ||
+      errMsg.toLowerCase().includes('postgres') ||
       errMsg.toLowerCase().includes('database');
     logger.error('api_unhandled_error', {
       requestId,
@@ -245,9 +250,9 @@ export async function handleApiRequest(
   }
 }
 
-export function createApiServer(options?: { db?: ReturnType<typeof openDatabase>['db']; config?: BackendConfig; rateLimiter?: RateLimiter }) {
+export async function createApiServer(options?: { db?: DbClient; config?: BackendConfig; rateLimiter?: RateLimiter }) {
   const config = options?.config ?? getBackendConfig();
-  const db = options?.db ?? openDatabase(config.databasePath).db;
+  const db = options?.db ?? (await openDatabase(config.databaseUrl || config.databasePath)).db;
   const tallyClient = new TallyConnectorClient();
   const rateLimiter = options?.rateLimiter ?? new RateLimiter();
 
@@ -260,15 +265,24 @@ const isDirectEntry =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectEntry) {
-  const config = getBackendConfig();
-  const server = createApiServer({ config });
-  server.listen(config.port, config.host, () => {
-    logger.info('server_started', {
-      apiBaseUrl: config.apiBaseUrl,
-      publicDomain: config.publicDomain,
-      nodeEnv: config.nodeEnv,
-      port: config.port,
-      host: config.host,
+  (async () => {
+    const config = getBackendConfig();
+    const { db, dialect } = await openDatabase(config.databaseUrl || config.databasePath);
+    const server = await createApiServer({ db, config });
+    server.listen(config.port, config.host, () => {
+      logger.info('server_started', {
+        apiBaseUrl: config.apiBaseUrl,
+        publicDomain: config.publicDomain,
+        nodeEnv: config.nodeEnv,
+        port: config.port,
+        host: config.host,
+        databaseDialect: dialect,
+      });
     });
+  })().catch((err) => {
+    logger.error('server_startup_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    process.exit(1);
   });
 }

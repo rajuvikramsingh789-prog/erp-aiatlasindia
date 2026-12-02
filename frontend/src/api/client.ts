@@ -104,7 +104,7 @@ function classifyHttpError(
   }
   if (status === 503 || serverCode === 'DATABASE_ERROR') {
     return new ApiClientError(
-      serverMessage || 'Backend database is unavailable. Verify SQLite connectivity on the backend server.',
+      serverMessage || 'Backend database is unavailable. Verify database connectivity on the backend server.',
       'database',
       { status, payload }
     );
@@ -126,7 +126,7 @@ function classifyHttpError(
   return new ApiClientError(serverMessage || `Request rejected with HTTP ${status}.`, 'bad_request', { status });
 }
 
-export async function fetchJson<T>(path: string, options?: RequestInit, timeoutMs = 4000): Promise<T> {
+export async function fetchJson<T>(path: string, options?: RequestInit, timeoutMs = 15000): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const token = getStoredAuthToken();

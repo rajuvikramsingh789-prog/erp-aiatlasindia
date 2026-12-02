@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import type http from 'node:http';
-import type { DatabaseSync } from 'node:sqlite';
-import type { RoleName } from '../../../database/src/index.ts';
+import type { DbClient, RoleName } from '../../../database/src/index.ts';
 import { ValidationError } from './validation.ts';
 
 export interface AuthTokenClaims {
@@ -163,7 +162,7 @@ export function extractBearerToken(req: http.IncomingMessage): string {
   return '';
 }
 
-export function hasRegisteredUsers(db: DatabaseSync): boolean {
-  const row = db.prepare('SELECT COUNT(*) as cnt FROM users').get() as { cnt: number };
-  return row.cnt > 0;
+export async function hasRegisteredUsers(db: DbClient): Promise<boolean> {
+  const row = await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM users');
+  return Number(row?.cnt ?? 0) > 0;
 }

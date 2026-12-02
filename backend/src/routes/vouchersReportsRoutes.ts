@@ -1,10 +1,10 @@
-import type { DatabaseSync } from 'node:sqlite';
 import {
   getActiveCompany,
   postVoucherTransaction,
   recordAiAuditLog,
   upsertCompany,
   upsertVoucherWithItems,
+  type DbClient,
   type VoucherPostingInput,
   type VoucherType,
 } from '../../../database/src/index.ts';
@@ -68,10 +68,16 @@ interface VoucherItemRow {
   line_total: number;
 }
 
-function mapVoucherToInvoice(db: DatabaseSync, row: VoucherRow, companyName: string, companyGstin: string): InvoicePayload {
-  const items = db
-    .prepare('SELECT * FROM voucher_items WHERE voucher_id = ? ORDER BY line_no ASC')
-    .all(row.id) as unknown as VoucherItemRow[];
+async function mapVoucherToInvoice(
+  db: DbClient,
+  row: VoucherRow,
+  companyName: string,
+  companyGstin: string
+): Promise<InvoicePayload> {
+  const items = await db.queryAll<VoucherItemRow>(
+    'SELECT * FROM voucher_items WHERE voucher_id = ? ORDER BY line_no ASC',
+    [row.id]
+  );
 
   return {
     id: String(row.id),
@@ -119,7 +125,7 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
 
   // Vouchers List & Detail
   if (method === 'GET' && pathname === '/api/vouchers') {
-    const company = getActiveCompany(db);
+    const company = await getActiveCompany(db);
     const voucherType = url.searchParams.get('type');
     const clauses: string[] = [];
     const params: (string | number)[] = [];
@@ -132,36 +138,36 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
       params.push(voucherType);
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const vouchers = db
-      .prepare(
-        `SELECT v.*,
-                (SELECT COUNT(*) FROM voucher_items vi WHERE vi.voucher_id = v.id) as line_count
-         FROM vouchers v
-         ${whereSql}
-         ORDER BY v.voucher_date DESC, v.id DESC
-         LIMIT 100`
-      )
-      .all(...params);
+    const vouchers = await db.queryAll(
+      `SELECT v.*,
+              (SELECT COUNT(*) FROM voucher_items vi WHERE vi.voucher_id = v.id) as line_count
+       FROM vouchers v
+       ${whereSql}
+       ORDER BY v.voucher_date DESC, v.id DESC
+       LIMIT 100`,
+      params
+    );
     sendJson(req, res, 200, { vouchers }, config);
     return true;
   }
 
   const voucherIdMatch = /^\/api\/vouchers\/(\d+)$/.exec(pathname);
   if (method === 'GET' && voucherIdMatch) {
-    const voucher = db.prepare('SELECT * FROM vouchers WHERE id = ?').get(Number(voucherIdMatch[1]));
+    const voucher = await db.queryOne('SELECT * FROM vouchers WHERE id = ?', [Number(voucherIdMatch[1])]);
     if (!voucher) {
       sendJson(req, res, 404, { error: 'Voucher not found' }, config);
       return true;
     }
-    const items = db
-      .prepare('SELECT * FROM voucher_items WHERE voucher_id = ? ORDER BY line_no ASC')
-      .all(Number(voucherIdMatch[1]));
+    const items = await db.queryAll(
+      'SELECT * FROM voucher_items WHERE voucher_id = ? ORDER BY line_no ASC',
+      [Number(voucherIdMatch[1])]
+    );
     sendJson(req, res, 200, { voucher, items }, config);
     return true;
   }
 
   if (method === 'POST' && pathname === '/api/vouchers') {
-    const company = ensureActiveCompanyOrError(db, req, res, config);
+    const company = await ensureActiveCompanyOrError(db, req, res, config);
     if (!company) return true;
     const body = await readJsonBody<Omit<VoucherPostingInput, 'companyId'>>(req);
     const voucherType = assertEnum<VoucherType>(
@@ -187,7 +193,7 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
     }
 
     try {
-      const result = postVoucherTransaction(db, {
+      const result = await postVoucherTransaction(db, {
         ...body,
         voucherType,
         voucherNumber,
@@ -207,12 +213,12 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
   if (method === 'GET' && pathname === '/api/reports/stock-summary') {
     const category = url.searchParams.get('category') || 'All';
     const search = url.searchParams.get('search') || '';
-    sendJson(req, res, 200, getCurrentStockSummaryReport(db, { category, search }), config);
+    sendJson(req, res, 200, await getCurrentStockSummaryReport(db, { category, search }), config);
     return true;
   }
 
   if (method === 'GET' && pathname === '/api/reports/low-stock') {
-    sendJson(req, res, 200, getLowStockReorderReport(db), config);
+    sendJson(req, res, 200, await getLowStockReorderReport(db), config);
     return true;
   }
 
@@ -220,7 +226,7 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
     const sku = url.searchParams.get('sku') || '';
     const movementType = url.searchParams.get('movementType') || 'ALL';
     const limit = Number(url.searchParams.get('limit') || 100);
-    sendJson(req, res, 200, getStockMovementLedgerReport(db, { sku, movementType, limit }), config);
+    sendJson(req, res, 200, await getStockMovementLedgerReport(db, { sku, movementType, limit }), config);
     return true;
   }
 
@@ -230,7 +236,7 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
       sendJson(req, res, 400, { error: 'ledgerId query parameter is required' }, config);
       return true;
     }
-    const statement = getPartyLedgerStatementReport(db, ledgerId);
+    const statement = await getPartyLedgerStatementReport(db, ledgerId);
     if (!statement) {
       sendJson(req, res, 404, { error: 'Ledger not found for active company' }, config);
       return true;
@@ -241,11 +247,13 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
 
   // Invoices & Tally XML Extraction
   if (method === 'GET' && pathname === '/api/invoices') {
-    const company = getActiveCompany(db);
-    const rows = db
-      .prepare("SELECT * FROM vouchers WHERE voucher_type IN ('Purchase', 'Sales') ORDER BY id DESC LIMIT 50")
-      .all() as unknown as VoucherRow[];
-    const invoices = rows.map((r) => mapVoucherToInvoice(db, r, company?.name || '', company?.gstin || ''));
+    const company = await getActiveCompany(db);
+    const rows = await db.queryAll<VoucherRow>(
+      "SELECT * FROM vouchers WHERE voucher_type IN ('Purchase', 'Sales') ORDER BY id DESC LIMIT 50"
+    );
+    const invoices = await Promise.all(
+      rows.map((r) => mapVoucherToInvoice(db, r, company?.name || '', company?.gstin || ''))
+    );
     sendJson(req, res, 200, { invoices }, config);
     return true;
   }
@@ -269,19 +277,17 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
 
     if (!invoice && body.rawText?.trim()) {
       isRawExtraction = true;
-      const parsed = parseRawInvoiceTextToDraft(db, body.rawText);
+      const parsed = await parseRawInvoiceTextToDraft(db, body.rawText);
       invoice = parsed.invoice;
       fieldConfidences = parsed.fieldConfidences;
       preValidationIssues = parsed.validationIssues;
       preConfidenceScore = parsed.confidenceScore;
       preConfidenceLevel = parsed.confidenceLevel;
     } else if (!invoice && body.invoiceId) {
-      const company = getActiveCompany(db);
-      const row = db
-        .prepare('SELECT * FROM vouchers WHERE id = ?')
-        .get(Number(body.invoiceId)) as unknown as VoucherRow | undefined;
+      const company = await getActiveCompany(db);
+      const row = await db.queryOne<VoucherRow>('SELECT * FROM vouchers WHERE id = ?', [Number(body.invoiceId)]);
       if (row) {
-        invoice = mapVoucherToInvoice(db, row, company?.name || '', company?.gstin || '');
+        invoice = await mapVoucherToInvoice(db, row, company?.name || '', company?.gstin || '');
       }
     }
 
@@ -321,9 +327,9 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
 
     let savedToDb = false;
     if (!isRawExtraction && body.save) {
-      let company = getActiveCompany(db);
+      let company = await getActiveCompany(db);
       if (!company && invoice.buyerName?.trim()) {
-        company = upsertCompany(db, {
+        company = await upsertCompany(db, {
           name: invoice.buyerName.trim(),
           gstin: invoice.buyerGstin,
           address: invoice.buyerAddress,
@@ -331,7 +337,7 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
         });
       }
       if (company) {
-        const saved = upsertVoucherWithItems(db, {
+        const saved = await upsertVoucherWithItems(db, {
           companyId: company.id,
           voucherType: 'Purchase',
           voucherNumber: invoice.invoiceNumber,
@@ -367,7 +373,7 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
 
     const vendorValidation = validateIndianGSTIN(invoice.vendorGstin);
     const buyerValidation = validateIndianGSTIN(invoice.buyerGstin || '');
-    const evaluation = evaluateInvoiceValidation(db, invoice);
+    const evaluation = await evaluateInvoiceValidation(db, invoice);
     const validationIssues = isRawExtraction ? preValidationIssues : evaluation.issues;
     const confidenceScore = isRawExtraction ? (preConfidenceScore ?? evaluation.confidenceScore) : evaluation.confidenceScore;
     const confidenceLevel = isRawExtraction ? (preConfidenceLevel ?? evaluation.confidenceLevel) : evaluation.confidenceLevel;
@@ -441,8 +447,9 @@ export async function handleVouchersAndReportsRoutes(ctx: RouteContext): Promise
       }
     }
 
-    recordAiAuditLog(db, {
-      companyId: getActiveCompany(db)?.id ?? null,
+    const activeComp = await getActiveCompany(db);
+    await recordAiAuditLog(db, {
+      companyId: activeComp?.id ?? null,
       userId: authUser?.sub ?? null,
       module: 'ocr_tally',
       action: savedToDb ? 'approved_commit_xml' : 'draft_preview_xml',
