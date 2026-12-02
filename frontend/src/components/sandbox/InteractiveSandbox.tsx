@@ -11,6 +11,7 @@ import {
   type BackendHealth,
   type TallyStatusResponse,
 } from '../../utils/api';
+import { isLocalBrowserHost } from '../../config/env';
 
 interface InteractiveSandboxProps {
   backendHealth?: BackendHealth | null;
@@ -75,6 +76,7 @@ export const InteractiveSandbox: React.FC<InteractiveSandboxProps> = ({
 
   const activeCompanyName = backendHealth?.company?.companyName || 'No Company Configured';
   const activeGstin = backendHealth?.company?.gstin || 'GSTIN not set';
+  const isLocalHost = isLocalBrowserHost();
 
   return (
     <section id="sandbox" className="py-12 lg:py-16 bg-[#F8F7F4] border-y border-border-subtle">
@@ -129,10 +131,15 @@ export const InteractiveSandbox: React.FC<InteractiveSandboxProps> = ({
               type="button"
               onClick={handleProbeTally}
               disabled={checkingTally}
+              title={
+                isLocalHost
+                  ? 'Probe TallyPrime XML Server on http://127.0.0.1:9000'
+                  : 'Cloud servers cannot reach your PC localhost:9000 directly — run tally-connector on Windows'
+              }
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-tint hover:bg-emerald text-emerald-deep hover:text-white font-mono text-[11px] transition-colors"
             >
               <RefreshCw className={`w-3 h-3 ${checkingTally ? 'animate-spin' : ''}`} />
-              Test Tally Port 9000
+              {isLocalHost ? 'Test Tally Port 9000' : 'Check Server Tally Bridge'}
             </button>
           </div>
 
@@ -148,7 +155,9 @@ export const InteractiveSandbox: React.FC<InteractiveSandboxProps> = ({
                 Tally XML ({tallyStatus.endpoint}):{' '}
                 {tallyStatus.connected
                   ? `Connected (${tallyStatus.companies.join(', ') || 'Ready'})`
-                  : `Offline (${tallyStatus.error || 'Not listening on Port 9000'})`}
+                  : isLocalHost
+                  ? `Offline (${tallyStatus.error || 'Not listening on Port 9000'})`
+                  : 'Not directly reachable from cloud — run tally-connector --watch on your Windows Tally PC'}
               </span>
             </div>
           )}

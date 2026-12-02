@@ -13,6 +13,7 @@ import {
   History,
 } from 'lucide-react';
 import type { BackendHealth } from '../utils/api';
+import { isLocalBrowserHost } from '../config/env';
 import { ErrorAlert, KpiSkeleton, StatusBadge } from './common/ErpUi';
 
 interface HeroProps {
@@ -38,6 +39,7 @@ export const Hero: React.FC<HeroProps> = ({
   onOpenAuditTrail,
   onOpenAuditModal,
 }) => {
+  const isLocalHost = isLocalBrowserHost();
   const isBackendOnline = Boolean(backendHealth);
   const isDbConnected = Boolean(backendHealth && backendHealth.databaseConnected !== false && backendHealth.counts);
   const counts = backendHealth?.counts;
@@ -203,10 +205,10 @@ export const Hero: React.FC<HeroProps> = ({
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-charcoal-muted">Tally Bridge Target:</span>
-                  <span className="font-bold text-charcoal-deep">
-                    {backendHealth?.tallyEndpoint
-                      ? `${backendHealth.tallyEndpoint} (Local Windows Bridge • On-Premise)`
-                      : '127.0.0.1:9000 (Local Windows Bridge • On-Premise)'}
+                  <span className="font-bold text-charcoal-deep text-right">
+                    {isLocalHost
+                      ? `${backendHealth?.tallyEndpoint || 'http://127.0.0.1:9000'} (Local Windows Bridge)`
+                      : 'On-Premise Windows Agent Required (127.0.0.1:9000 local only)'}
                   </span>
                 </div>
               </div>

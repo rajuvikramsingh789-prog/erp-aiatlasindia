@@ -36,6 +36,14 @@ export function apiUrl(path: string): string {
   return API_BASE_URL ? `${API_BASE_URL}${normalizedPath}` : normalizedPath;
 }
 
+export function isLocalBrowserHost(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  const hostname = window.location.hostname.toLowerCase();
+  return hostname === 'localhost' || hostname === '127.0.0.1';
+}
+
 export function describeApiTarget(): string {
   if (API_BASE_URL) {
     return API_BASE_URL;

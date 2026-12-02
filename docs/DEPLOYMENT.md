@@ -92,11 +92,27 @@ sudo chown -R erp:erp /opt/erp-aiatlasindia /var/lib/erp-aiatlasindia
 
 ---
 
-## 5. Process Manager Setup (systemd OR PM2)
+## 5. Process Manager Setup (systemd OR PM2 OR Docker / Render Persistent Disk)
 
-Choose **either** `systemd` (recommended on Ubuntu/Debian VPS) **or** PM2.
+Choose **either** `systemd` (recommended on Ubuntu/Debian VPS), **PM2**, **Docker**, or the **Render Blueprint** (`render.yaml`, which mounts a persistent disk at `/var/lib/erp-aiatlasindia` and sets `HOST=0.0.0.0`).
 
-### Option A: systemd Service (Recommended)
+### Option C: Render / Docker Container (Persistent Volume + Separate Vercel Frontend)
+
+If deploying the frontend separately on **Vercel** (`https://erp-aiatlasindia.vercel.app`) and the persistent backend on **Render** (`render.yaml`) or any Docker host:
+
+1. Deploy `render.yaml` (single Web Service instance `numInstances: 1` with persistent disk `/var/lib/erp-aiatlasindia` and `HOST=0.0.0.0`), or run Docker with a named persistent volume:
+   ```bash
+   docker build -t erp-aiatlasindia .
+   docker run -d --name erp-aiatlasindia-api -p 3001:3001 \
+     -v erp_sqlite_data:/var/lib/erp-aiatlasindia \
+     -e AUTH_JWT_SECRET="<96-hex>" -e TALLY_SYNC_SECRET="<64-hex>" \
+     -e CORS_ALLOWED_ORIGINS="https://erp.aiatlasindia.com,https://www.erp.aiatlasindia.com,https://erp-aiatlasindia.vercel.app" \
+     erp-aiatlasindia
+   ```
+2. Point `erp.aiatlasindia.com` CNAME/A record to the deployed backend service (or set `VITE_API_BASE_URL` in **Vercel Project Settings -> Environment Variables -> Production** to your backend HTTPS URL and redeploy Vercel).
+3. Copy your existing `database/data/erp_atlas.db` to `/var/lib/erp-aiatlasindia/erp_atlas.db` (preserving `Av Hardware` records) or import via authenticated `POST /api/ingest`.
+
+### Option A: systemd Service (Recommended on VPS)
 
 ```bash
 sudo cp /opt/erp-aiatlasindia/deploy/systemd/erp-aiatlasindia.service /etc/systemd/system/

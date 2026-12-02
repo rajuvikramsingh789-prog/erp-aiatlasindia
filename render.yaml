@@ -1,0 +1,39 @@
+# Render Blueprint for AI Atlas India ERP Backend + Persistent SQLite WAL Storage
+# Single-instance Web Service using Docker (Node >= 24) + Persistent Disk mounted at /var/lib/erp-aiatlasindia
+services:
+  - type: web
+    name: erp-aiatlasindia-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /api/health
+    disk:
+      name: erp-sqlite-data
+      mountPath: /var/lib/erp-aiatlasindia
+      sizeGB: 5
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "3001"
+      - key: TRUST_PROXY
+        value: "true"
+      - key: PUBLIC_DOMAIN
+        value: https://erp.aiatlasindia.com
+      - key: API_BASE_URL
+        value: https://erp.aiatlasindia.com
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://erp.aiatlasindia.com,https://www.erp.aiatlasindia.com,https://erp-aiatlasindia.vercel.app
+      - key: DATABASE_PATH
+        value: /var/lib/erp-aiatlasindia/erp_atlas.db
+      - key: FRONTEND_DIST_DIR
+        value: /app/frontend/dist
+      - key: AUTH_REQUIRED
+        value: "true"
+      - key: AUTH_JWT_SECRET
+        generateValue: true
+      - key: TALLY_SYNC_SECRET
+        generateValue: true
